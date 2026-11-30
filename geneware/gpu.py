@@ -328,21 +328,32 @@ def gpu_available() -> bool:
 # Numba CUDA kernel path (executes only when numba.cuda is genuinely usable)
 # ---------------------------------------------------------------------------
 
-# Base -> 2-bit code for the CUDA kernel. N=4 is used for any ambiguous
-# base; ambiguous bases only match via the PAM/IUPAC logic on CPU post-filter,
-# so the kernel uses exact ACGT matching and ambiguous positions simply never
-# equal a guide base (documented conservative behaviour).
+# Base -> 4-bit IUPAC mask for the CUDA kernel. Bit i of the mask marks
+# membership in the base's expansion over {A=1, C=2, G=4, T=8}. Two bases
+# are compatible iff their masks intersect — identical semantics to the
+# CPU path's IUPAC-expansion rule, including ambiguous bases (N, R, ...).
+# A byte absent from the table maps to 0, which intersects nothing and is
+# therefore always a mismatch (conservative; validated input never has
+# unknown bytes anyway).
+_IUPAC_MASKS = {
+    "A": 0b0001, "C": 0b0010, "G": 0b0100, "T": 0b1000,
+    "R": 0b0101, "Y": 0b1010, "S": 0b0110, "W": 0b1001,
+    "K": 0b1100, "M": 0b0011,
+    "B": 0b1110, "D": 0b1101, "H": 0b1011, "V": 0b0111,
+    "N": 0b1111,
+}
+
 _GPU_KERNEL = None
 
 
 def _get_count_kernel():
     """Lazily create the shared mismatch-count CUDA kernel (once).
 
-    One thread per window start counts ACGT-code mismatches against the
-    guide; used for BOTH strands by passing the forward guide codes for
-    '+' and the reverse-complement guide codes for '-'. Compiled once
-    per process — the previous per-chunk ``@cuda.jit`` definitions were
-    recompiled for every chunk.
+    One thread per window start counts IUPAC-incompatibility mismatches
+    against the guide; used for BOTH strands by passing the forward
+    guide masks for '+' and the reverse-complement guide masks for '-'.
+    Compiled once per process — the previous per-chunk ``@cuda.jit``
+    definitions were recompiled for every chunk.
     """
     global _GPU_KERNEL
     if _GPU_KERNEL is not None:
@@ -350,24 +361,32 @@ def _get_count_kernel():
     from numba import cuda  # type: ignore
 
     @cuda.jit
-    def _count_mm_kernel(seq_u8, guide_u8, starts, n_starts, mm_out):
-        """One thread per start position; counts ACGT mismatches."""
+    def _count_mm_kernel(seq_m, guide_m, starts, n_starts, mm_out):
+        """One thread per start position; counts IUPAC mismatches."""
         t = cuda.grid(1)
         if t >= n_starts:
             return
         i = starts[t]
-        L = guide_u8.shape[0]
+        L = guide_m.shape[0]
         cnt = 0
         for k in range(L):
-            g = guide_u8[k]
-            w = seq_u8[i + k]
-            # code 4 (ambiguous) never equals a guide code
-            if g != w:
+            # mismatch iff the two IUPAC expansions do not intersect
+            if (guide_m[k] & seq_m[i + k]) == 0:
                 cnt += 1
         mm_out[t] = cnt
 
     _GPU_KERNEL = _count_mm_kernel
     return _GPU_KERNEL
+
+
+def _mask_lut():
+    """ASCII byte -> IUPAC 4-bit mask lookup table (uint8, 256 entries)."""
+    import numpy as np
+    lut = np.zeros(256, dtype=np.uint8)
+    for ch, mask in _IUPAC_MASKS.items():
+        lut[ord(ch)] = mask
+        lut[ord(ch.lower())] = mask
+    return lut
 
 
 def _numba_scan(
@@ -411,18 +430,13 @@ def _numba_scan(
     L = len(guide)
     guide_rc = revcomp(guide)
 
-    guide_u8 = np.frombuffer(guide.encode("ascii"), dtype=np.uint8)
-    # map ascii to 0..3 for kernel speed
-    lut = np.full(256, 4, dtype=np.uint8)
-    lut[ord("A")] = 0
-    lut[ord("C")] = 1
-    lut[ord("G")] = 2
-    lut[ord("T")] = 3
-    guide_codes = lut[guide_u8].astype(np.uint8)
-    guide_rc_codes = lut[np.frombuffer(guide_rc.encode("ascii"),
-                                      dtype=np.uint8)].astype(np.uint8)
-    d_guide_plus = cuda.to_device(guide_codes)
-    d_guide_minus = cuda.to_device(guide_rc_codes)
+    lut = _mask_lut()
+    guide_masks = lut[np.frombuffer(guide.encode("ascii"),
+                                    dtype=np.uint8)].astype(np.uint8)
+    guide_rc_masks = lut[np.frombuffer(guide_rc.encode("ascii"),
+                                       dtype=np.uint8)].astype(np.uint8)
+    d_guide_plus = cuda.to_device(guide_masks)
+    d_guide_minus = cuda.to_device(guide_rc_masks)
     kernel = _get_count_kernel()
     threads = 256
 
@@ -437,9 +451,9 @@ def _numba_scan(
         stats.bases_processed += n
         stats.chunks_scanned += 1
 
-        seq_codes = lut[np.frombuffer(seq.encode("ascii"),
+        seq_masks = lut[np.frombuffer(seq.encode("ascii"),
                                       dtype=np.uint8)].astype(np.uint8)
-        d_seq = cuda.to_device(seq_codes)
+        d_seq = cuda.to_device(seq_masks)
 
         # Window starts are contiguous ranges, so np.arange replaces the
         # previous O(n) Python task-list construction entirely.

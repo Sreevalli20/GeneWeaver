@@ -6,8 +6,8 @@ for guide matches with configurable PAM and mismatch tolerance, ranks
 hits with an experimental scoring model, and exports CSV/JSON/HTML/PDF
 reports. The default and verified backend is **CPU** (Numba-JIT engine
 with a pure-Python fallback). Optional GPU (Numba CUDA) and Dask
-backends exist but only run when genuinely detected — otherwise the app
-says so plainly.
+backends run only when genuinely detected — otherwise the app says so
+plainly.
 
 > **Honesty note:** the off-target *score* is an internally designed
 > heuristic for ranking candidates. It is **not** a medically validated
@@ -18,11 +18,12 @@ says so plainly.
 ## Environment audit
 
 * **Python:** 3.14.6 — verified, unchanged.
-* **GPU:** NVIDIA GeForce RTX 5050 Laptop is present, but **GPU compute
-  is currently unavailable on this machine**: an Application Control /
-  WDAC policy blocks the unsigned `numba.cuda` native DLL
-  (`mviewbuf`). `python -m geneware.cli gpu-status` reports this
-  honestly. The CPU path is unaffected and is the default.
+* **GPU:** NVIDIA GeForce RTX 5050 Laptop GPU (8 GiB VRAM, compute
+  capability 12.0) — **GPU compute works** through `numba.cuda`
+  (Numba JIT-compiles CUDA via LLVM/NVVM; no `nvcc` toolkit needed).
+  The CUDA libraries are auto-provisioned from the
+  `nvidia-cuda-*-cu12` pip wheels into a CUDA_HOME-layout cache dir.
+  `python -m geneware.cli gpu-status` reports the real probe result.
 * **CPU engine:** numba 0.68.1 JIT-compiles the scan kernel (no CUDA
   involved). If numba ever fails to import, the encoded pure-Python
   fallback is used automatically (~5x slower, identical results).
@@ -37,8 +38,8 @@ says so plainly.
 | reportlab    | 4.2.5  | PDF report export |
 | dask         | 2024.12.1 | distributed CPU chunk processing |
 | distributed  | 2024.12.1 | LocalCluster backend |
-| numba        | 0.68.1 | CPU JIT engine works; `numba.cuda` DLL blocked by WDAC policy |
-| nvidia-cuda-nvcc-cu12 / -nvrtc-cu12 / -runtime-cu12 | 12.8.x | CUDA libs present, but unusable while `numba.cuda`'s DLLs are policy-blocked |
+| numba        | 0.68.1 | CPU JIT engine + `numba.cuda` GPU backend (both verified working) |
+| nvidia-cuda-nvcc-cu12 / -nvrtc-cu12 / -runtime-cu12 | 12.8.x | CUDA libs auto-linked by `gpu.py` into a CUDA_HOME cache dir |
 | cupy         | not installed | optional alternative GPU backend |
 | pytest       | 8.3.3  | test runner |
 
@@ -61,6 +62,9 @@ geneware/
   reports.py       CSV / JSON / HTML / PDF report export
   app.py           Textual dashboard — 10 functional tabs
   cli.py           argparse CLI (parse/scan/bench/analyze/report/gpu-status)
+  server.py        FastAPI backend + JSON API for the web workspace
+  webapp.py        legacy Streamlit dashboard (`python -m geneware --streamlit`)
+  static/          single-page web workspace (index.html, app.js, styles.css)
 tests/             pytest suite (122 tests)
 data/example.fasta small synthetic demo genome (test fixture)
 data/bench_20mb.fasta 20 Mbp synthetic benchmark genome (3 records,
@@ -118,29 +122,25 @@ pytest.ini         pytest-asyncio configuration
   lowers confidence without being counted as a mismatch. `score_breakdown`
   exposes every penalty component for the selected candidate and reports.
 
-### GPU acceleration (`gpu.py`) — implemented, currently unavailable here
+### GPU acceleration (`gpu.py`) — verified working on this machine
 * Real detection probe: `numba.cuda` first, `cupy` second; reports
   device name, total and free VRAM (`cuMemGetInfo`), and compute
-  capability (RTX 5050, CC 12.0) when present.
+  capability (RTX 5050, CC 12.0).
 * `_ensure_cuda_home()` auto-provisions the CUDA libraries numba needs
   from the `nvidia-*-cu12` pip wheels (or respects a user-set
   `CUDA_HOME`/`CUDA_PATH` / CUDA toolkit).
 * Real CUDA implementation via a single `@cuda.jit` kernel (one thread
   per window start, shared by both strands via forward/revcomp guide
-  codes) compiled once per process. Window starts are `np.arange`
+  masks) compiled once per process. Window starts are `np.arange`
   ranges and only kernel-surviving windows are re-verified on CPU with
   the exact IUPAC/PAM semantics, so coordinates, mismatch positions,
   and scores are always consistent with the CPU path.
+* The kernel encodes each base as a 4-bit IUPAC mask
+  (`A=1,C=2,G=4,T=8`); a position mismatches iff the guide and window
+  masks do not intersect — identical semantics to the CPU path,
+  including ambiguous bases. GPU and CPU results were verified equal
+  on randomized IUPAC sequences.
 * `scan_with_fallback` returns a truthful `'gpu'`/`'cpu'` backend tag.
-* **Status on this machine:** `gpu-status` reports `available: false`
-  because the Application Control policy blocks numba.cuda's native
-  DLLs (`mviewbuf`). GPU execution was verified in an earlier session
-  before the policy applied; it will resume automatically if the DLLs
-  become loadable — no code change needed.
-* **Conservative difference:** the kernels compare exact ACGT codes, so
-  windows containing ambiguous (IUPAC) bases can be filtered out even
-  when the CPU IUPAC-aware matcher would accept them. On pure-ACGT
-  sequence, GPU and CPU results are identical (verified by test).
 * On machines without numba/CUDA libraries the UI and `gpu-status`
   report GPU as unavailable with the exact requirements.
 
@@ -218,8 +218,8 @@ pytest.ini         pytest-asyncio configuration
 * `--backend auto` (CLI and dashboard) resolves to the best genuinely
   available backend at run time: GPU → Dask parallel CPU → sequential
   CPU; `result.backend`/`processing_method` always report what actually
-  ran. On this machine `auto` resolves to CPU because GPU is
-  policy-blocked and Dask is only chosen when it is faster/available.
+  ran. On this machine `auto` resolves to GPU (numba-cuda) when it is
+  usable.
 
 #### Measured on this machine (20 Mbp synthetic genome, guide 20 nt,
 max_mismatches=0, both strands, chunk_size=1 Mb, overlap=64)
@@ -227,14 +227,16 @@ max_mismatches=0, both strands, chunk_size=1 Mb, overlap=64)
 | Backend | Align time | Throughput | Candidates |
 |---------|-----------|------------|------------|
 | CPU numba-JIT (default) | 4.33 s | 4.62 M bases/s | 90 |
+| GPU numba-cuda (RTX 5050) | 1.81 s | 11.05 M bases/s | 90 |
 | CPU pure-Python fallback | ~27 s | ~0.7 M bases/s | 90 |
-| GPU numba-cuda (RTX 5050) | not runnable — DLL policy blocks numba.cuda | — | — |
 | Dask processes/threads | optional; slower than sequential at this size | — | 90 |
 
-The CPU row was re-measured for this release (`bench --backend cpu`);
-the pure-Python figure is from the earlier A/B run. GPU and Dask rows
-are omitted rather than guessed — run `bench --compare` on a machine
-where those backends are usable to get fresh numbers.
+GPU measured with `bench --backend gpu` on this machine (includes
+one-time CUDA kernel JIT compile amortised over the run); CPU row from
+the earlier `bench --backend cpu` run on the same input/settings. GPU
+and CPU return identical candidate sets (90 hits, IUPAC-mask kernel).
+Dask is omitted rather than guessed — run `bench --compare` for fresh
+numbers on any backend.
 
 ### Reports (`reports.py`)
 * CSV (metadata columns plus ranked candidate details), JSON (full
@@ -254,22 +256,52 @@ python -m pip install -r requirements.txt
 
 ## Usage
 
-### Browser dashboard (default)
+### Browser workspace (default)
 
 ```bat
 python -m geneware
 ```
 
-Launches the Streamlit web app (`geneware/webapp.py`) in your browser
-at `http://localhost:8501`. Sections: Home, Upload Genome, Run
-Analysis, Results, Performance, Reports. Upload your own
-`.fasta`/`.fa`/`.fna` or load the bundled example, enter a guide + PAM +
-mismatch tolerance, run the real CPU/Dask/GPU backend, browse ranked
-candidates with search/filters and a highlighted alignment view, view
-measured timings, and download CSV/JSON/HTML/PDF reports. GPU is only
-offered when `detect_gpu()` genuinely reports it available; detailed
-hardware/backend diagnostics live under **System Details** on the
-Performance page.
+Launches the GeneWeaver web workspace — a FastAPI backend
+(`geneware/server.py`) serving a single-page dark scientific UI
+(`geneware/static/`) — at `http://localhost:8501` (the browser opens
+automatically; pass `--port N` to change it, and the launcher refuses
+to silently attach to a stale process on the same port).
+
+One screen covers the whole workflow — **Load Genome → Configure Guide
+→ Analyze → Inspect Results → Export Report**:
+
+1. **Genome** — upload `.fasta`/`.fa`/`.fna`, load the bundled example,
+   replace/clear; live record count, total bases, GC% and ambiguity
+   stats plus a per-record sequence preview.
+2. **Guide configuration** — guide spacer with live IUPAC/length
+   validation and coloured preview, PAM pattern(s), strand selection,
+   max-mismatch slider, require-PAM toggle; backend (auto/CPU/GPU/Dask)
+   under *Advanced* and only offered when genuinely available.
+3. **Run analysis** — one prominent action; live chunk progress,
+   elapsed time and backend status polled from the real job state;
+   duplicate runs are rejected.
+4. **Results explorer** — ranked candidates with score bars, search and
+   strand/type/mismatch/min-score filters; click a row to inspect it.
+5. **Alignment inspector** — nucleotide-by-nucleotide guide vs genome
+   comparison with match/mismatch/IUPAC-ambiguous highlighting, PAM
+   row, plus-strand context, score breakdown, and prev/next navigation.
+6. **Export** — CSV, JSON, HTML and PDF downloads generated by the real
+   report engine, plus an HTML preview.
+
+Two secondary views hold the **Genome browser** (record table +
+statistics) and **System information** (runtime, GPU/Dask probes,
+last-analysis diagnostics) so technical details never clutter the
+analysis screen.
+
+### Legacy Streamlit dashboard (optional)
+
+```bat
+python -m geneware --streamlit
+```
+
+Runs the older Streamlit UI (`geneware/webapp.py`) on the same port
+with the same engine.
 
 ### Terminal dashboard (optional)
 
@@ -323,12 +355,24 @@ memory-error surfacing, benchmark backend field, and Textual app smoke
 tests (section mounting, genome load, full CPU analysis, results metrics,
 filtering, sorting, candidate detail, quick export, and empty state),
 auto-backend resolution, GPU VRAM field reporting, Dask worker-failure
-capture / pending-completed accounting, and Day-7 end-to-end tests:
-a synthetic FASTA with a known guide+PAM site verified through analysis
-stats, candidate coordinates/mismatches/PAM/score, all four report
-formats, CLI `analyze --json`, invalid-input rejection, and a full
-dashboard workflow (load -> overview -> analyze -> results -> cancel
-no-op).
+capture / pending-completed accounting, GPU-vs-CPU parity on
+IUPAC-ambiguous sequence, and Day-7 end-to-end tests: a synthetic
+FASTA with a known guide+PAM site verified through analysis stats,
+candidate coordinates/mismatches/PAM/score, all four report formats,
+CLI `analyze --json`, invalid-input rejection, and a full dashboard
+workflow (load -> overview -> analyze -> results -> cancel no-op).
+
+A browser-level end-to-end check is also provided:
+
+```bat
+python -m geneware          # terminal 1: start the web workspace
+python e2e_test.py          # terminal 2: Playwright UI walkthrough
+```
+
+`e2e_test.py` drives the real SPA (load example genome, upload
+`test_upload.fasta`, configure and run an analysis, verify results,
+alignment inspector, all four report downloads, invalid-guide
+handling) and saves screenshots to `reports/shots/`.
 
 ## Coordinate & matching conventions
 
@@ -347,25 +391,17 @@ no-op).
 
 ## Known limitations
 
-* **GPU is currently blocked on this machine:** an Application Control /
-  WDAC policy prevents `numba.cuda`'s native DLLs (`mviewbuf`) from
-  loading, so `gpu-status` reports GPU unavailable and every backend
-  selection falls back to CPU. The GPU code path is implemented and was
-  benchmarked in an earlier session, but it cannot run while the policy
-  stands. CPU analysis is fully functional and is the default.
-* **BioPython native extensions are policy-blocked:** `Bio.AlignIO`'s
-  `_codonaligner` and `Bio.SeqIO.TwoBitIO`'s `_twoBitIO` DLLs are
-  blocked; `fasta.py` stubs them so FASTA parsing (pure Python) is
-  unaffected. TwoBit/binary formats are unavailable.
-* **GPU vs CPU on ambiguous bases:** the CUDA kernels use exact ACGT
-  codes, so windows containing IUPAC ambiguity codes (N, R, ...) are
-  conservatively filtered even when the CPU IUPAC-aware matcher would
-  accept them. On unambiguous sequence the two backends return
-  identical results (covered by `test_gpu_scan_matches_cpu_exactly`).
-* **GPU requires the CUDA libraries:** numba needs nvvm/nvrtc/cudart/
-  libdevice. This is handled automatically when the
-  `nvidia-cuda-*-cu12` pip wheels (or a CUDA toolkit / `CUDA_HOME`) are
-  present; otherwise `gpu-status` reports the exact reason.
+* **GPU needs working CUDA libraries + an unblocked numba:** numba
+  needs nvvm/nvrtc/cudart/libdevice (auto-provisioned from the
+  `nvidia-cuda-*-cu12` pip wheels or a CUDA toolkit / `CUDA_HOME`). If
+  an Application Control / WDAC policy blocks numba's native DLLs,
+  `gpu-status` reports GPU unavailable and `auto` falls back to CPU —
+  nothing is faked.
+* **BioPython native extensions may be policy-blocked:** `Bio.AlignIO`'s
+  `_codonaligner` and `Bio.SeqIO.TwoBitIO`'s `_twoBitIO` DLLs can be
+  blocked on locked-down machines; `fasta.py` stubs them so FASTA
+  parsing (pure Python) is unaffected. TwoBit/binary formats are
+  unavailable there.
 * **CPU engine needs numba for full speed:** without numba the
   encoded pure-Python fallback is correct but ~5x slower (measured
   below). Numba JIT-compiles on first scan (~1-2 s once per process).
@@ -388,6 +424,6 @@ no-op).
 * Dask workers are CPU-only here; distributed GPU is not implemented.
 * `tracemalloc` measures Python allocations only; GPU VRAM is only
   reported when a GPU backend actually runs.
-* `Bio.AlignIO` and compiled BioPython modules unusable under WDAC
-  (shim covers FASTA needs).
+* `Bio.AlignIO` and compiled BioPython modules can be unusable under a
+  WDAC policy (shim covers FASTA needs).
 * Chunk overlap must be ≥ guide length + PAM length (default 64).

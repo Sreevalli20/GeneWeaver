@@ -3,5 +3,8 @@ __pycache__/
 *.pyo
 .venv/
 venv/
-data/
+data/*
+!data/example.fasta
 nul
+reports/shots/
+e2e_shots/

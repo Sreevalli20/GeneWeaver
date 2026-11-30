@@ -275,6 +275,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .breakdown .brow .pen { color: var(--danger); font-family: var(--mono); }
 .breakdown .brow.total { border-bottom: none; font-weight: 700; color: var(--text); padding-top: 8px; }
 
+/* run bar */
+.run-bar { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.run-status { flex: 1; min-width: 260px; }
+.run-status .notice { display: inline-block; }
+
 /* misc */
 .empty-state {
   border: 1px dashed var(--border); border-radius: 12px; padding: 44px 24px;

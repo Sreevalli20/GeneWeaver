@@ -16,64 +16,195 @@
       <div class="brand-sub">CRISPR Guide Analyzer</div>
     </div>
     <nav id="nav">
-      <button class="nav-item active" data-view="workspace"><span class="ico">⌂</span>Workspace</button>
-      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome Explorer</button>
-      <button class="nav-item" data-view="studio"><span class="ico">✦</span>Design Studio</button>
-      <button class="nav-item" data-view="analysis"><span class="ico">▶</span>Live Analysis<span class="badge" id="nav-job-badge" style="display:none"></span></button>
-      <button class="nav-item" data-view="results"><span class="ico">▤</span>Results Explorer</button>
-      <button class="nav-item" data-view="alignment"><span class="ico">≡</span>Alignment Inspector</button>
-      <button class="nav-item" data-view="reports"><span class="ico">⇩</span>Reports</button>
+      <button class="nav-item active" data-view="workspace"><span class="ico">⌂</span>Workspace<span class="badge" id="nav-job-badge" style="display:none"></span></button>
+      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome</button>
+      <button class="nav-item" data-view="system"><span class="ico">⚙</span>System</button>
     </nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
 
   <main id="main">
 
-    <!-- ============ WORKSPACE ============ -->
+    <!-- ============ WORKSPACE (single analysis workflow) ============ -->
     <section class="view active" id="view-workspace">
       <div class="view-head">
-        <h1>Research <span class="accent">Workspace</span></h1>
-        <p>Protospacer search across a loaded genome. Load sequence data, configure a guide, run the alignment engine, and inspect candidates nucleotide-by-nucleotide.</p>
+        <h1>Analysis <span class="accent">Workspace</span></h1>
+        <p>Load a genome, configure a guide, run the alignment engine, inspect candidates nucleotide-by-nucleotide, and export a report — all on one screen.</p>
       </div>
-      <div class="grid cols-3">
-        <div class="panel"><h3>Genome</h3><div id="ws-genome"></div></div>
-        <div class="panel"><h3>Last analysis</h3><div id="ws-analysis"></div></div>
-        <div class="panel"><h3>Backend</h3><div id="ws-backend"></div></div>
-      </div>
-      <div class="panel mt-24">
+
+      <!-- 1 · Genome -->
+      <div class="panel">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">Recent analyses <span class="right" id="hist-count"></span></h3>
-          <button class="btn primary sm" id="ws-new-analysis">＋ New analysis</button>
+          <h3 style="margin-bottom:0">1 · Genome <span class="right" id="ws-genome-name"></span></h3>
+          <div class="btn-row">
+            <label class="btn sm" style="cursor:pointer">Upload FASTA<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
+            <button class="btn sm" id="genome-example">Example</button>
+            <button class="btn sm ghost" id="genome-clear" style="display:none">Replace</button>
+          </div>
         </div>
-        <div class="tbl-wrap mt-16" id="ws-history-wrap">
+        <div id="genome-error" class="mt-16"></div>
+        <div id="genome-bar" class="mt-16"></div>
+        <div id="genome-detail" class="mt-16" style="display:none">
+          <div class="flex-between">
+            <select id="rec-select" style="max-width:340px"></select>
+            <span class="text-faint mono-sm" id="rec-meta"></span>
+          </div>
+          <div class="seq-block mt-8" id="rec-preview"></div>
+        </div>
+      </div>
+
+      <!-- 2 · Guide configuration -->
+      <div class="panel mt-16">
+        <h3>2 · Guide configuration</h3>
+        <div class="grid cols-2">
+          <div>
+            <div class="field">
+              <label for="guide-input">Guide spacer (5′→3′, IUPAC DNA, 10–30 nt)</label>
+              <textarea id="guide-input" rows="2" class="mono" spellcheck="false">CCCGGGGNNNNAAAACCCC</textarea>
+              <div class="hint" id="guide-hint"></div>
+              <div class="seq-block mt-8" id="guide-preview" style="display:none"></div>
+            </div>
+            <div class="field">
+              <label for="pam-input">PAM pattern(s) — IUPAC, comma-separated</label>
+              <input type="text" id="pam-input" class="mono" value="NGG">
+              <div class="hint">Required motif next to the protospacer on the candidate strand. N = any base.</div>
+            </div>
+          </div>
+          <div>
+            <div class="field">
+              <label>Strand</label>
+              <div class="btn-row">
+                <label class="check-row"><input type="checkbox" id="strand-plus" checked> Forward (+)</label>
+                <label class="check-row"><input type="checkbox" id="strand-minus" checked> Reverse (−)</label>
+              </div>
+            </div>
+            <div class="field">
+              <label for="mm-range">Max mismatches: <span class="range-row" style="display:inline-flex"><input type="range" id="mm-range" min="0" max="10" value="0" style="width:130px;vertical-align:middle"><span class="val" id="mm-val">0</span></span></label>
+              <div class="hint">0 = perfect matches only. Each mismatch lowers the ranking score.</div>
+            </div>
+            <div class="field">
+              <label class="check-row"><input type="checkbox" id="require-pam" checked> Require compatible PAM</label>
+              <div class="hint">When off, PAM-incompatible sites are kept and scored lower.</div>
+            </div>
+            <details class="field" style="margin-bottom:0">
+              <summary style="cursor:pointer;font-size:12px;color:var(--text-faint)">Advanced — processing backend</summary>
+              <div class="mt-8">
+                <label for="backend-select" style="font-size:12px;color:var(--text-dim)">Backend</label>
+                <select id="backend-select" class="mt-8">
+                  <option value="auto">Auto — best available</option>
+                  <option value="cpu">CPU (Numba JIT)</option>
+                  <option value="gpu">GPU (CUDA)</option>
+                  <option value="dask">Dask parallel</option>
+                </select>
+                <div class="hint" id="backend-hint"></div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- 3 · Run -->
+        <div class="run-bar mt-16">
+          <button class="btn primary" id="run-analysis" style="padding:12px 30px;font-size:15px">
+            ▶ Run analysis
+          </button>
+          <div id="run-status" class="run-status"></div>
+        </div>
+        <div class="progress-track mt-12" id="run-progress-wrap" style="display:none"><div class="progress-fill" id="run-progress"></div></div>
+        <div class="flex-between mt-8" id="run-meta" style="display:none;font-size:12px">
+          <span class="text-faint mono-sm" id="run-chunks"></span>
+          <span class="text-faint mono-sm" id="run-elapsed"></span>
+        </div>
+        <div id="run-error" class="mt-16"></div>
+      </div>
+
+      <!-- 4 · Results explorer -->
+      <div class="panel mt-16" id="results-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">4 · Results <span class="right" id="res-summary"></span></h3>
+        </div>
+        <div class="toolbar mt-16">
+          <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
+          <select id="res-strand"><option value="">All strands</option><option value="+">+ Forward</option><option value="-">− Reverse</option></select>
+          <select id="res-type"><option value="">All match types</option><option value="exact">Exact</option><option value="near">Near</option></select>
+          <select id="res-mm"><option value="">Any mismatches</option><option value="0">0</option><option value="1">≤ 1</option><option value="2">≤ 2</option><option value="3">≤ 3</option><option value="4">≤ 4</option></select>
+          <input type="number" id="res-minscore" placeholder="Min score" min="0" max="100" style="max-width:110px">
+        </div>
+        <div class="flex-between mb-8" style="font-size:12px">
+          <span class="text-faint" id="res-count"></span>
+          <span class="text-faint mono-sm" id="res-legend"></span>
+        </div>
+        <div class="tbl-wrap" style="max-height:46vh;overflow-y:auto">
           <table class="tbl"><thead><tr>
-            <th>Finished</th><th>Guide</th><th>Backend</th><th>Genome</th><th>Candidates</th><th>Elapsed</th>
-          </tr></thead><tbody id="ws-history"></tbody></table>
+            <th>#</th><th>Score</th><th>Locus</th><th>Strand</th><th>MM</th><th>PAM</th><th>Type</th><th>Matched protospacer</th>
+          </tr></thead><tbody id="res-table"></tbody></table>
         </div>
+        <div id="res-empty" class="empty-state mt-16" style="display:none">
+          <div class="big">No candidates match the current filters</div>
+          <div>Adjust filters or re-run with relaxed mismatch tolerance.</div>
+        </div>
+      </div>
+
+      <!-- 5 · Alignment inspector -->
+      <div class="panel mt-16" id="aln-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">5 · Alignment inspector</h3>
+          <div class="btn-row">
+            <button class="btn sm" id="aln-prev">← Prev</button>
+            <button class="btn sm" id="aln-next">Next →</button>
+          </div>
+        </div>
+        <div class="mt-16">
+          <span class="badge backend" id="aln-rank"></span>
+          <span class="badge strand-plus" id="aln-strand" style="margin-left:8px"></span>
+          <span class="badge" id="aln-type" style="margin-left:8px"></span>
+        </div>
+        <div class="grid cols-4 mt-16" id="aln-meta"></div>
+        <div class="aln-panel mt-16">
+          <div class="aln-grid" id="aln-grid"></div>
+          <div class="aln-legend">
+            <span class="key"><span class="sw" style="background:rgba(45,212,191,.25)"></span>Match</span>
+            <span class="key"><span class="sw" style="background:rgba(248,113,113,.3);outline:1px solid rgba(248,113,113,.6)"></span>Mismatch</span>
+            <span class="key"><span class="sw" style="background:rgba(251,191,36,.2);outline:1px dashed rgba(251,191,36,.5)"></span>IUPAC ambiguous</span>
+            <span class="key"><span class="sw" style="background:rgba(34,211,238,.2)"></span>PAM</span>
+          </div>
+        </div>
+        <div class="grid cols-2 mt-16">
+          <div><h3 style="font-size:12px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.7px">Plus-strand context</h3><div class="seq-block" id="aln-context"></div></div>
+          <div><h3 style="font-size:12px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.7px">Score breakdown <span class="mono-sm" style="text-transform:none">geneware-heuristic-v1 · experimental</span></h3><div class="breakdown" id="aln-breakdown"></div></div>
+        </div>
+      </div>
+
+      <!-- 6 · Export -->
+      <div class="panel mt-16" id="export-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">6 · Export report</h3>
+          <span class="text-faint" style="font-size:12px">Generated from the latest completed analysis only.</span>
+        </div>
+        <div class="btn-row mt-16">
+          <a class="btn" href="/api/reports/csv">⬇ CSV</a>
+          <a class="btn" href="/api/reports/json">⬇ JSON</a>
+          <a class="btn" href="/api/reports/html">⬇ HTML</a>
+          <a class="btn" href="/api/reports/pdf">⬇ PDF</a>
+          <a class="btn ghost" href="/api/reports/html?inline=1" target="_blank">Preview HTML ↗</a>
+        </div>
+        <div class="hint mt-8" style="font-size:11.5px">The ranking score is an experimental heuristic, not a validated biological prediction.</div>
+      </div>
+
+      <div id="ws-empty" class="empty-state mt-16">
+        <div class="big">Start an analysis</div>
+        <div>Load a genome above (or the example), set a guide, and press <b>Run analysis</b>.</div>
       </div>
     </section>
 
-    <!-- ============ GENOME EXPLORER ============ -->
+    <!-- ============ GENOME ============ -->
     <section class="view" id="view-genome">
       <div class="view-head">
-        <h1>Genome <span class="accent">Explorer</span></h1>
-        <p>Load a FASTA genome or use the bundled example. Statistics are measured from the parsed records.</p>
+        <h1>Genome <span class="accent">Browser</span></h1>
+        <p>Records and statistics for the loaded FASTA file.</p>
       </div>
-      <div class="grid cols-2">
-        <div class="panel">
-          <h3>Load genome</h3>
-          <div class="btn-row">
-            <label class="btn" style="cursor:pointer">Upload FASTA<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
-            <button class="btn" id="genome-example">Load example genome</button>
-            <button class="btn danger ghost" id="genome-clear">Remove</button>
-          </div>
-          <div class="hint text-faint mt-8" style="font-size:11.5px">FASTA with IUPAC DNA (ACGTRYSWKMBDHVN). Multi-record files supported.</div>
-          <div id="genome-error" class="mt-16"></div>
-        </div>
-        <div class="panel">
-          <h3>Sequence statistics <span class="right" id="genome-file"></span></h3>
-          <div class="grid cols-4" id="genome-stats"></div>
-        </div>
+      <div class="panel">
+        <h3>Sequence statistics <span class="right" id="genome-file"></span></h3>
+        <div class="grid cols-4" id="genome-stats"></div>
       </div>
       <div class="panel mt-16">
         <div class="flex-between">
@@ -85,203 +216,21 @@
             <th>ID</th><th>Description</th><th>Length (bp)</th><th>GC %</th><th>Preview</th>
           </tr></thead><tbody id="rec-table"></tbody></table>
         </div>
-        <div id="rec-detail" class="mt-16"></div>
+        <div id="genome-rec-detail" class="mt-16"></div>
       </div>
     </section>
 
-    <!-- ============ DESIGN STUDIO ============ -->
-    <section class="view" id="view-studio">
+    <!-- ============ SYSTEM ============ -->
+    <section class="view" id="view-system">
       <div class="view-head">
-        <h1>CRISPR <span class="accent">Design Studio</span></h1>
-        <p>Configure the guide spacer, PAM patterns, strand scope, and mismatch tolerance, then launch the scan.</p>
+        <h1><span class="accent">System</span> information</h1>
+        <p>Environment and backend diagnostics. None of this changes analysis results.</p>
       </div>
       <div class="grid cols-2">
-        <div class="panel">
-          <h3>Guide &amp; targeting</h3>
-          <div class="field">
-            <label for="guide-input">Guide spacer (5′→3′, IUPAC, 10–30 nt)</label>
-            <textarea id="guide-input" rows="2" class="mono" spellcheck="false">CCCGGGGNNNNAAAACCCC</textarea>
-            <div class="hint" id="guide-hint">Valid IUPAC guide.</div>
-          </div>
-          <div class="field">
-            <label for="pam-input">PAM patterns (comma-separated IUPAC)</label>
-            <input type="text" id="pam-input" class="mono" value="NGG">
-            <div class="hint">Cas9 canonical PAM is NGG. Multiple patterns allowed.</div>
-          </div>
-          <div class="field">
-            <label>Strand</label>
-            <div class="btn-row">
-              <label class="check-row"><input type="checkbox" id="strand-plus" checked> Forward (+)</label>
-              <label class="check-row"><input type="checkbox" id="strand-minus" checked> Reverse (−)</label>
-            </div>
-          </div>
-          <div class="field">
-            <label for="mm-range">Max mismatches: <span class="range-row" style="display:inline-flex"><input type="range" id="mm-range" min="0" max="4" value="0" style="width:120px;vertical-align:middle"><span class="val" id="mm-val">0</span></span></label>
-          </div>
-          <div class="field">
-            <label class="check-row"><input type="checkbox" id="require-pam" checked> Require PAM match</label>
-          </div>
-        </div>
-        <div>
-          <div class="panel">
-            <h3>Engine</h3>
-            <div class="field">
-              <label for="backend-select">Backend</label>
-              <select id="backend-select">
-                <option value="auto">Auto (best available)</option>
-                <option value="cpu">CPU (Numba JIT)</option>
-                <option value="gpu">GPU (CUDA)</option>
-                <option value="dask">Dask parallel</option>
-              </select>
-              <div class="hint" id="backend-hint"></div>
-            </div>
-            <div class="config-summary" id="config-summary"></div>
-            <div class="btn-row mt-16">
-              <button class="btn primary" id="run-analysis" style="padding:10px 22px">▶ Run analysis</button>
-              <button class="btn ghost" id="studio-goto-genome">Genome first</button>
-            </div>
-            <div id="studio-error" class="mt-16"></div>
-          </div>
-        </div>
+        <div class="panel"><h3>Runtime</h3><div id="sys-runtime"></div></div>
+        <div class="panel"><h3>Backends</h3><div id="sys-backends"></div></div>
       </div>
-    </section>
-
-    <!-- ============ LIVE ANALYSIS ============ -->
-    <section class="view" id="view-analysis">
-      <div class="view-head">
-        <h1>Live <span class="accent">Analysis</span></h1>
-        <p>Real backend execution — progress reflects actual chunk completion.</p>
-      </div>
-      <div class="grid cols-2">
-        <div class="panel">
-          <h3 id="an-title">Status</h3>
-          <div id="an-status"></div>
-          <div class="progress-track mt-16"><div class="progress-fill" id="an-progress"></div></div>
-          <div class="flex-between mt-8" style="font-size:12px">
-            <span class="text-faint mono-sm" id="an-chunks"></span>
-            <span class="text-faint mono-sm" id="an-elapsed"></span>
-          </div>
-        </div>
-        <div class="panel">
-          <h3>Pipeline stages</h3>
-          <ul class="stage-list" id="an-stages">
-            <li data-stage="load"><span class="dot"></span>Load &amp; validate genome</li>
-            <li data-stage="scan"><span class="dot"></span>Scan protospacer windows</li>
-            <li data-stage="score"><span class="dot"></span>Score &amp; rank candidates</li>
-            <li data-stage="done"><span class="dot"></span>Complete</li>
-          </ul>
-          <div id="an-result" class="mt-16"></div>
-          <div class="btn-row mt-16" id="an-actions" style="display:none">
-            <button class="btn primary" id="an-open-results">Open results →</button>
-            <button class="btn" id="an-open-reports">Reports</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ RESULTS EXPLORER ============ -->
-    <section class="view" id="view-results">
-      <div class="view-head">
-        <h1>Results <span class="accent">Explorer</span></h1>
-        <p id="res-subtitle">Ranked candidate off-target sites from the latest analysis.</p>
-      </div>
-      <div class="toolbar">
-        <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
-        <select id="res-strand"><option value="">All strands</option><option value="+">+ Forward</option><option value="-">− Reverse</option></select>
-        <select id="res-type"><option value="">All match types</option><option value="exact">Exact</option><option value="near">Near</option></select>
-        <select id="res-mm"><option value="">Any mismatches</option><option value="0">0 mismatches</option><option value="1">≤ 1</option><option value="2">≤ 2</option><option value="3">≤ 3</option><option value="4">≤ 4</option></select>
-        <input type="number" id="res-minscore" placeholder="Min score" min="0" max="100" style="max-width:110px">
-      </div>
-      <div class="flex-between mb-8" style="font-size:12px">
-        <span class="text-faint" id="res-count"></span>
-        <span class="text-faint mono-sm" id="res-legend"></span>
-      </div>
-      <div class="tbl-wrap" style="max-height:62vh;overflow-y:auto">
-        <table class="tbl"><thead><tr>
-          <th>#</th><th>Score</th><th>Locus</th><th>Strand</th><th>MM</th><th>PAM</th><th>Type</th><th>Matched protospacer</th>
-        </tr></thead><tbody id="res-table"></tbody></table>
-      </div>
-      <div id="res-empty" class="empty-state mt-16" style="display:none">
-        <div class="big">No candidates match the current filters</div>
-        <div>Adjust filters or run an analysis with relaxed mismatch tolerance.</div>
-      </div>
-    </section>
-
-    <!-- ============ ALIGNMENT INSPECTOR ============ -->
-    <section class="view" id="view-alignment">
-      <div class="view-head">
-        <h1>Alignment <span class="accent">Inspector</span></h1>
-        <p>Nucleotide-by-nucleotide comparison rendered from the real alignment engine output.</p>
-      </div>
-      <div id="aln-empty" class="empty-state">
-        <div class="big">No candidate selected</div>
-        <div>Run an analysis, then pick a candidate in the Results Explorer.</div>
-        <div class="btn-row" style="justify-content:center;margin-top:16px">
-          <button class="btn primary" onclick="go('studio')">Design a guide</button>
-          <button class="btn" onclick="go('results')">Open results</button>
-        </div>
-      </div>
-      <div id="aln-body" style="display:none">
-        <div class="panel mb-16">
-          <div class="flex-between">
-            <div>
-              <span class="badge backend" id="aln-rank"></span>
-              <span class="badge strand-plus" id="aln-strand" style="margin-left:8px"></span>
-              <span class="badge" id="aln-type" style="margin-left:8px"></span>
-            </div>
-            <div class="btn-row">
-              <button class="btn sm" id="aln-prev">← Prev</button>
-              <button class="btn sm" id="aln-next">Next →</button>
-            </div>
-          </div>
-          <div class="grid cols-4 mt-16" id="aln-meta"></div>
-        </div>
-        <div class="aln-panel">
-          <div class="aln-grid" id="aln-grid"></div>
-          <div class="aln-legend">
-            <span class="key"><span class="sw" style="background:rgba(45,212,191,.25)"></span>Match</span>
-            <span class="key"><span class="sw" style="background:rgba(248,113,113,.3);outline:1px solid rgba(248,113,113,.6)"></span>Mismatch</span>
-            <span class="key"><span class="sw" style="background:rgba(251,191,36,.2);outline:1px dashed rgba(251,191,36,.5)"></span>IUPAC ambiguous</span>
-            <span class="key"><span class="sw" style="background:rgba(34,211,238,.2)"></span>PAM</span>
-          </div>
-        </div>
-        <div class="grid cols-2 mt-16">
-          <div class="panel"><h3>Candidate context <span class="right plus-strand">plus strand</span></h3><div class="seq-block" id="aln-context"></div></div>
-          <div class="panel"><h3>Score breakdown <span class="right">geneware-heuristic-v1</span></h3><div class="breakdown" id="aln-breakdown"></div></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ REPORTS ============ -->
-    <section class="view" id="view-reports">
-      <div class="view-head">
-        <h1><span class="accent">Reports</span> &amp; Exports</h1>
-        <p>Download the current analysis as CSV, JSON, HTML, or PDF — generated by the real report engine.</p>
-      </div>
-      <div id="reports-empty" class="empty-state">
-        <div class="big">No analysis to report on</div>
-        <div>Run an analysis first — reports always reflect the latest completed run.</div>
-      </div>
-      <div id="reports-body" style="display:none">
-        <div class="grid cols-2">
-          <div class="panel"><h3>Analysis configuration</h3><div class="config-summary" id="rep-config"></div></div>
-          <div class="panel"><h3>Genome &amp; run</h3><div class="config-summary" id="rep-genome"></div></div>
-        </div>
-        <div class="panel mt-16">
-          <h3>Exports</h3>
-          <div class="btn-row">
-            <a class="btn" href="/api/reports/csv">⬇ CSV</a>
-            <a class="btn" href="/api/reports/json">⬇ JSON</a>
-            <a class="btn" href="/api/reports/html">⬇ HTML</a>
-            <a class="btn" href="/api/reports/pdf">⬇ PDF</a>
-          </div>
-          <div class="mt-16">
-            <div class="flex-between mb-8"><h3 style="margin:0">HTML report preview</h3>
-              <a class="btn sm ghost" href="/api/reports/html?inline=1" target="_blank">Open in tab ↗</a></div>
-            <iframe id="rep-preview" style="width:100%;height:480px;border:1px solid var(--border-soft);border-radius:10px;background:#fff"></iframe>
-          </div>
-        </div>
-      </div>
+      <div class="panel mt-16"><h3>Last analysis</h3><div id="sys-last"></div></div>
     </section>
 
   </main>

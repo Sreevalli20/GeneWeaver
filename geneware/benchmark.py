@@ -40,6 +40,7 @@ class BenchmarkResult:
     memory_peak_bytes: int | None
     notes: list[str] = field(default_factory=list)
     backend: str = "cpu"  # execution backend that produced this run
+    details: dict = field(default_factory=dict)  # backend-specific extras
 
     @property
     def total_seconds(self) -> float:
@@ -75,6 +76,7 @@ class BenchmarkResult:
             "memory_peak_bytes": self.memory_peak_bytes,
             "notes": self.notes,
             "backend": self.backend,
+            "details": self.details,
         }
 
 

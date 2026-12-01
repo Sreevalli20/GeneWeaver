@@ -163,9 +163,14 @@ def _scan_for_backend(
             raise AnalysisError(
                 "GPU backend requested but unavailable: " + status.reason
             )
-        cands, stats = scan_gpu(records, guide, progress=progress, **kwargs)
+        gpu_timing: dict[str, Any] = {}
+        cands, stats = scan_gpu(
+            records, guide, progress=progress,
+            timings_out=gpu_timing, **kwargs,
+        )
         return cands, stats, {
             "gpu": status.to_dict(),
+            "gpu_timing": gpu_timing or None,
             "chunks_total": n_chunks, "chunks_completed": stats.chunks_scanned,
         }
     if backend == "dask":
@@ -336,7 +341,7 @@ def run_benchmark(
     result = BenchmarkResult(
         fasta_path=str(fasta_path),
         guide=guide,
-        backend=backend,
+        backend=analysis.backend,  # what actually ran (auto resolves)
         parse_ns=t_parse,
         align_ns=t_align,
         total_ns=t_total,
@@ -350,5 +355,12 @@ def run_benchmark(
             f"{k}={v}" for k, v in analysis.extra.items()
             if k in ("dask_backend", "tasks_failed")
         ],
+        details={
+            k: v for k, v in analysis.extra.items()
+            if k in ("gpu_timing", "memory_peak_bytes", "dask_backend",
+                     "tasks_failed", "workers", "mode", "chunks_total",
+                     "chunks_completed", "chunks_pending", "errors",
+                     "preprocess_seconds", "total_seconds")
+        },
     )
     return result, analysis

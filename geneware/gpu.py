@@ -389,6 +389,18 @@ def _mask_lut():
     return lut
 
 
+def _gpu_mem_free_mb() -> float | None:
+    """Current free VRAM in MiB via cuMemGetInfo, or None if unmeasurable."""
+    try:
+        from ctypes import byref, c_size_t
+        from numba.cuda.cudadrv.driver import driver as _drv  # type: ignore
+        free, _total = c_size_t(), c_size_t()
+        _drv.cuMemGetInfo(byref(free), byref(_total))
+        return free.value / (1024 * 1024)
+    except Exception:
+        return None
+
+
 def _numba_scan(
     records: list[FastaRecord],
     guide: str,
@@ -400,6 +412,7 @@ def _numba_scan(
     max_mismatches: int,
     require_pam: bool,
     progress: "object | None" = None,
+    timings: "dict | None" = None,
 ) -> tuple[list[Candidate], ScanStats]:
     """GPU scan via numba.cuda. Only called when detect_gpu() is available.
 
@@ -409,8 +422,16 @@ def _numba_scan(
     device buffer. Results are copied back and re-scored/validated on CPU
     (PAM via IUPAC, ambiguity-aware positions) so GPU results are always
     verified by the exact CPU semantics before being reported.
+
+    When ``timings`` is a dict it is populated with real measured GPU
+    breakdowns: ``h2d_seconds`` (host->device copies), ``kernel_seconds``
+    (kernel launches, synchronised), ``d2h_seconds`` (device->host
+    copies), plus ``vram_free_start_mb`` / ``vram_free_end_mb`` /
+    ``vram_used_mb`` from ``cuMemGetInfo``.
     """
     # Lazy import: numba is only imported on machines where it works.
+    import time
+
     import numpy as np
     from numba import cuda  # type: ignore
     from numba.core.errors import NumbaPerformanceWarning  # type: ignore
@@ -435,8 +456,20 @@ def _numba_scan(
                                     dtype=np.uint8)].astype(np.uint8)
     guide_rc_masks = lut[np.frombuffer(guide_rc.encode("ascii"),
                                        dtype=np.uint8)].astype(np.uint8)
-    d_guide_plus = cuda.to_device(guide_masks)
-    d_guide_minus = cuda.to_device(guide_rc_masks)
+
+    acc = {"h2d": 0.0, "kernel": 0.0, "d2h": 0.0}
+
+    def _h2d(arr):
+        t = time.perf_counter()
+        dev = cuda.to_device(arr)
+        acc["h2d"] += time.perf_counter() - t
+        return dev
+
+    d_guide_plus = _h2d(guide_masks)
+    d_guide_minus = _h2d(guide_rc_masks)
+    # Measure VRAM only after device buffers exist — cuMemGetInfo needs an
+    # active CUDA context, which the uploads above have now created.
+    vram_start = _gpu_mem_free_mb()
     kernel = _get_count_kernel()
     threads = 256
 
@@ -453,7 +486,7 @@ def _numba_scan(
 
         seq_masks = lut[np.frombuffer(seq.encode("ascii"),
                                       dtype=np.uint8)].astype(np.uint8)
-        d_seq = cuda.to_device(seq_masks)
+        d_seq = _h2d(seq_masks)
 
         # Window starts are contiguous ranges, so np.arange replaces the
         # previous O(n) Python task-list construction entirely.
@@ -469,11 +502,19 @@ def _numba_scan(
                 return None, None
             starts = np.arange(i_lo, i_hi + 1, dtype=np.int64)
             mm = np.empty(nw, dtype=np.int32)
+            t_h2d = time.perf_counter()
             d_starts = cuda.to_device(starts)
             d_mm = cuda.to_device(mm)
+            acc["h2d"] += time.perf_counter() - t_h2d
             blocks = (nw + threads - 1) // threads
+            t_k = time.perf_counter()
             kernel[blocks, threads](d_seq, guide_dev, d_starts, nw, d_mm)
-            return starts, d_mm.copy_to_host()
+            cuda.synchronize()  # measure real kernel execution, not launch
+            acc["kernel"] += time.perf_counter() - t_k
+            t_d2h = time.perf_counter()
+            host_mm = d_mm.copy_to_host()
+            acc["d2h"] += time.perf_counter() - t_d2h
+            return starts, host_mm
 
         if "+" in strand_set:
             stats.windows_evaluated += nwin
@@ -547,6 +588,20 @@ def _numba_scan(
 
     unique = deduplicate(all_candidates)
     stats.candidates_found = len(unique)
+    if timings is not None:
+        vram_end = _gpu_mem_free_mb()
+        timings.update({
+            "h2d_seconds": acc["h2d"],
+            "kernel_seconds": acc["kernel"],
+            "d2h_seconds": acc["d2h"],
+            "gpu_seconds": acc["h2d"] + acc["kernel"] + acc["d2h"],
+            "vram_free_start_mb": vram_start,
+            "vram_free_end_mb": vram_end,
+            "vram_used_mb": (
+                round(vram_start - vram_end, 2)
+                if vram_start is not None and vram_end is not None else None
+            ),
+        })
     return unique, stats
 
 
@@ -561,6 +616,7 @@ def scan_gpu(
     max_mismatches: int = 0,
     require_pam: bool = True,
     progress: "object | None" = None,
+    timings_out: "dict | None" = None,
 ) -> tuple[list[Candidate], ScanStats]:
     """Run the alignment scan on the GPU when genuinely available.
 
@@ -586,7 +642,7 @@ def scan_gpu(
         chunk_size=chunk_size, overlap=overlap,
         pam_patterns=pam_patterns, strands=strands,
         max_mismatches=max_mismatches, require_pam=require_pam,
-        progress=progress,
+        progress=progress, timings=timings_out,
     )
 
 

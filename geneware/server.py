@@ -39,7 +39,7 @@ from .aligner import (
 )
 from .alignment_view import alignment_segments, candidate_view
 from .fasta import FastaParseError, FastaRecord, compute_stats, iter_fasta
-from .pipeline import AnalysisError, run_analysis
+from .pipeline import AnalysisError, run_analysis, run_benchmark
 from .reports import write_csv, write_html, write_json, write_pdf
 from .scoring import score_breakdown
 
@@ -60,7 +60,7 @@ _state: dict[str, Any] = {
     "analysis": None,
     "history": [],
     "job": {
-        "status": "idle",  # idle | running | done | error
+        "status": "idle",  # idle | running | done | error | cancelled
         "progress_done": 0,
         "progress_total": 0,
         "message": "",
@@ -68,8 +68,28 @@ _state: dict[str, Any] = {
         "started": None,
         "finished": None,
     },
+    "benchmarks": [],   # recorded Performance Center runs
+    "bench_job": {
+        "status": "idle", "progress_done": 0, "progress_total": 0,
+        "message": "", "error": None, "started": None, "finished": None,
+    },
+    "cancel_requested": False,
 }
 _lock = threading.Lock()
+
+
+class _AnalysisCancelled(Exception):
+    """Raised inside the progress callback to stop a scan cooperatively."""
+
+
+def _fresh_job() -> dict[str, Any]:
+    return {
+        "status": "idle", "progress_done": 0, "progress_total": 0,
+        "message": "", "error": None, "started": None, "finished": None,
+    }
+
+
+MAX_SEQUENCE_WINDOW = 10_000
 
 
 # ---------------------------------------------------------------------------
@@ -105,10 +125,8 @@ def _load_fasta(path: Path, name: str) -> dict[str, Any]:
         _state["records"] = records
         _state["stats"] = stats
         _state["analysis"] = None
-        _state["job"] = {
-            "status": "idle", "progress_done": 0, "progress_total": 0,
-            "message": "", "error": None, "started": None, "finished": None,
-        }
+        _state["job"] = _fresh_job()
+        _state["cancel_requested"] = False
     return _genome_payload()
 
 
@@ -170,6 +188,17 @@ class AnalyzeRequest(BaseModel):
     backend: str = "auto"
 
 
+class BenchmarkRequest(BaseModel):
+    guide: str = Field(min_length=1)
+    pam_patterns: list[str] | None = None
+    strands: list[str] | None = None
+    max_mismatches: int = Field(default=0, ge=0, le=10)
+    require_pam: bool = True
+    backend: str = "cpu"  # cpu | gpu | dask | auto
+    chunk_size: int = Field(default=1_000_000, ge=1_000, le=50_000_000)
+    overlap: int = Field(default=64, ge=0, le=10_000)
+
+
 # ---------------------------------------------------------------------------
 # API routes
 # ---------------------------------------------------------------------------
@@ -211,6 +240,25 @@ def get_genome() -> dict[str, Any]:
     return _genome_payload()
 
 
+@app.get("/api/genome/sequence")
+def genome_sequence(record: str, start: int = 0, end: int = 2000) -> dict[str, Any]:
+    """Return a bounded window of a record's sequence for the viewer."""
+    _require_genome()
+    rec = next((r for r in _state["records"] if r.record_id == record), None)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"record {record!r} not found")
+    start = max(0, min(start, len(rec.sequence)))
+    end = max(start, min(end, len(rec.sequence), start + MAX_SEQUENCE_WINDOW))
+    return {
+        "record": rec.record_id,
+        "description": rec.description,
+        "length": rec.length,
+        "start": start,
+        "end": end,
+        "sequence": rec.sequence[start:end],
+    }
+
+
 @app.post("/api/genome/upload")
 async def upload_genome(file: UploadFile) -> dict[str, Any]:
     suffix = Path(file.filename or "").suffix.lower()
@@ -247,10 +295,8 @@ def clear_genome() -> dict[str, Any]:
         _state["records"] = []
         _state["stats"] = None
         _state["analysis"] = None
-        _state["job"] = {
-            "status": "idle", "progress_done": 0, "progress_total": 0,
-            "message": "", "error": None, "started": None, "finished": None,
-        }
+        _state["job"] = _fresh_job()
+        _state["cancel_requested"] = False
     return {"loaded": False}
 
 
@@ -286,9 +332,12 @@ def start_analysis(req: AnalyzeRequest) -> dict[str, Any]:
             "started": _utcnow(), "finished": None,
         }
         _state["analysis"] = None
+        _state["cancel_requested"] = False
 
     def progress(done: int, total: int) -> None:
         with _lock:
+            if _state["cancel_requested"]:
+                raise _AnalysisCancelled("cancelled by user")
             _state["job"]["progress_done"] = done
             _state["job"]["progress_total"] = max(total, 1)
             _state["job"]["message"] = f"scanning {done}/{max(total, 1)} chunks"
@@ -315,6 +364,12 @@ def start_analysis(req: AnalyzeRequest) -> dict[str, Any]:
                     "finished": _utcnow(),
                     "summary": _analysis_summary(result),
                 })
+        except _AnalysisCancelled:
+            with _lock:
+                _state["job"].update(
+                    status="cancelled", message="cancelled",
+                    error="cancelled by user", finished=_utcnow(),
+                )
         except Exception as exc:  # surfaced honestly to the UI
             with _lock:
                 _state["job"].update(
@@ -329,12 +384,125 @@ def start_analysis(req: AnalyzeRequest) -> dict[str, Any]:
     return {"status": "running"}
 
 
+@app.post("/api/analysis/cancel")
+def cancel_analysis() -> dict[str, Any]:
+    """Request cooperative cancellation of the running analysis."""
+    job = _state["job"]
+    if job["status"] != "running":
+        raise HTTPException(status_code=409, detail="no analysis is running")
+    with _lock:
+        _state["cancel_requested"] = True
+        _state["job"]["message"] = "cancelling…"
+    return {"status": "cancelling"}
+
+
 @app.get("/api/analysis")
 def analysis_status() -> dict[str, Any]:
     job = dict(_state["job"])
     analysis = _state["analysis"]
     job["summary"] = _analysis_summary(analysis) if analysis else None
     return job
+
+
+@app.post("/api/benchmark", status_code=202)
+def start_benchmark(req: BenchmarkRequest) -> dict[str, Any]:
+    """Run a real timed benchmark on the loaded genome (background job)."""
+    _require_genome()
+    job = _state["bench_job"]
+    if job["status"] == "running":
+        raise HTTPException(status_code=409, detail="a benchmark is already running")
+
+    try:
+        guide = validate_guide(req.guide)
+    except AlignError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if req.backend not in ("cpu", "gpu", "dask", "auto"):
+        raise HTTPException(status_code=422, detail="invalid backend")
+    pams = tuple(p.strip().upper() for p in (req.pam_patterns or DEFAULT_PAM_PATTERNS) if p.strip())
+    if not pams:
+        raise HTTPException(status_code=422, detail="at least one PAM pattern required")
+    strands = tuple(s for s in (req.strands or DEFAULT_STRANDS) if s in ("+", "-"))
+    if not strands:
+        raise HTTPException(status_code=422, detail="select at least one strand")
+
+    with _lock:
+        _state["bench_job"] = {
+            "status": "running", "progress_done": 0, "progress_total": 0,
+            "message": "initialising", "error": None,
+            "started": _utcnow(), "finished": None,
+        }
+
+    def progress(done: int, total: int) -> None:
+        with _lock:
+            _state["bench_job"]["progress_done"] = done
+            _state["bench_job"]["progress_total"] = max(total, 1)
+            _state["bench_job"]["message"] = f"benchmarking {done}/{max(total, 1)} chunks"
+
+    def worker() -> None:
+        try:
+            bench, analysis = run_benchmark(
+                _state["fasta_path"], guide,
+                backend=req.backend,
+                chunk_size=req.chunk_size,
+                overlap=req.overlap,
+                pam_patterns=pams,
+                strands=strands,
+                max_mismatches=req.max_mismatches,
+                require_pam=req.require_pam,
+                progress=progress,
+            )
+            entry = bench.to_dict()
+            entry["guide"] = guide
+            entry["pam_patterns"] = list(pams)
+            entry["strands"] = list(strands)
+            entry["max_mismatches"] = req.max_mismatches
+            entry["require_pam"] = req.require_pam
+            entry["fasta_name"] = _state["fasta_name"]
+            entry["recorded_at"] = _utcnow()
+            import hashlib
+            sig = hashlib.sha1()
+            for key in sorted(
+                (c.chromosome, c.start, c.end, c.strand)
+                for c in analysis.candidates
+            ):
+                sig.update(repr(key).encode())
+            entry["candidate_signature"] = sig.hexdigest()[:16]
+            with _lock:
+                _state["benchmarks"].append(entry)
+                del _state["benchmarks"][:-25]
+                _state["bench_job"].update(
+                    status="done", message="complete", finished=_utcnow(),
+                )
+        except Exception as exc:
+            with _lock:
+                _state["bench_job"].update(
+                    status="error",
+                    error=f"{type(exc).__name__}: {exc}",
+                    message="failed", finished=_utcnow(),
+                )
+                traceback.print_exc()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"status": "running"}
+
+
+@app.get("/api/benchmark/status")
+def benchmark_status() -> dict[str, Any]:
+    job = dict(_state["bench_job"])
+    job["summary"] = _state["benchmarks"][-1] if _state["benchmarks"] else None
+    return job
+
+
+@app.get("/api/benchmarks")
+def benchmarks() -> dict[str, Any]:
+    return {"items": list(reversed(_state["benchmarks"]))}
+
+
+@app.delete("/api/benchmarks")
+def clear_benchmarks() -> dict[str, Any]:
+    with _lock:
+        _state["benchmarks"] = []
+    return {"cleared": True}
 
 
 @app.get("/api/results")

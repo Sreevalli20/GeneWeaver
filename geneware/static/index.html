@@ -16,8 +16,10 @@
       <div class="brand-sub">CRISPR Guide Analyzer</div>
     </div>
     <nav id="nav">
-      <button class="nav-item active" data-view="workspace"><span class="ico">⌂</span>Workspace<span class="badge" id="nav-job-badge" style="display:none"></span></button>
-      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome</button>
+      <button class="nav-item active" data-view="dashboard"><span class="ico">◈</span>Dashboard</button>
+      <button class="nav-item" data-view="workspace"><span class="ico">⌂</span>Analysis<span class="badge" id="nav-job-badge" style="display:none"></span></button>
+      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome Explorer</button>
+      <button class="nav-item" data-view="performance"><span class="ico">⚡</span>Performance</button>
       <button class="nav-item" data-view="system"><span class="ico">⚙</span>System</button>
     </nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
@@ -25,8 +27,52 @@
 
   <main id="main">
 
+    <!-- ============ DASHBOARD ============ -->
+    <section class="view active" id="view-dashboard">
+      <div class="view-head">
+        <h1>Research <span class="accent">Dashboard</span></h1>
+        <p>GeneWeaver scans a genome for CRISPR guide matches on both strands, scores candidate off-target sites with a documented heuristic, and exports reproducible reports — all measured, nothing simulated.</p>
+      </div>
+
+      <div class="grid cols-3">
+        <div class="panel">
+          <h3>Genome workspace</h3>
+          <div id="dash-genome"></div>
+        </div>
+        <div class="panel">
+          <h3>Last analysis</h3>
+          <div id="dash-last"></div>
+        </div>
+        <div class="panel">
+          <h3>Execution backends</h3>
+          <div id="dash-backends"></div>
+        </div>
+      </div>
+
+      <div class="panel mt-16">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Recent analyses</h3>
+          <button class="btn primary" onclick="go('workspace')">Begin analysis →</button>
+        </div>
+        <div class="tbl-wrap mt-16">
+          <table class="tbl"><thead><tr>
+            <th>Finished (UTC)</th><th>Backend</th><th>Guide</th><th>Candidates</th><th>Scan time</th><th>Genome</th>
+          </tr></thead><tbody id="dash-history"></tbody></table>
+        </div>
+        <div id="dash-history-empty" class="empty-state mt-16" style="display:none;padding:24px">
+          <div class="big">No analyses yet</div>
+          <div>Load a genome and run your first scan from the Analysis workspace.</div>
+        </div>
+      </div>
+
+      <div class="notice mt-16" style="font-size:12px">
+        <b>Scientific note:</b> candidates are computationally predicted protospacer matches ranked by an experimental heuristic
+        (<code>geneware-heuristic-v1</code>). They are <em>not</em> confirmed off-target mutations and require experimental validation.
+      </div>
+    </section>
+
     <!-- ============ WORKSPACE (single analysis workflow) ============ -->
-    <section class="view active" id="view-workspace">
+    <section class="view" id="view-workspace">
       <div class="view-head">
         <h1>Analysis <span class="accent">Workspace</span></h1>
         <p>Load a genome, configure a guide, run the alignment engine, inspect candidates nucleotide-by-nucleotide, and export a report — all on one screen.</p>
@@ -107,8 +153,10 @@
           <button class="btn primary" id="run-analysis" style="padding:12px 30px;font-size:15px">
             ▶ Run analysis
           </button>
+          <button class="btn danger" id="cancel-analysis" style="display:none">■ Cancel</button>
           <div id="run-status" class="run-status"></div>
         </div>
+        <div class="config-summary mt-16" id="config-summary" style="display:none"></div>
         <div class="progress-track mt-12" id="run-progress-wrap" style="display:none"><div class="progress-fill" id="run-progress"></div></div>
         <div class="flex-between mt-8" id="run-meta" style="display:none;font-size:12px">
           <span class="text-faint mono-sm" id="run-chunks"></span>
@@ -196,19 +244,44 @@
       </div>
     </section>
 
-    <!-- ============ GENOME ============ -->
+    <!-- ============ GENOME EXPLORER ============ -->
     <section class="view" id="view-genome">
       <div class="view-head">
-        <h1>Genome <span class="accent">Browser</span></h1>
-        <p>Records and statistics for the loaded FASTA file.</p>
+        <h1>Genome <span class="accent">Explorer</span></h1>
+        <p>Records, statistics, and a browsable sequence viewer for the loaded FASTA file.</p>
       </div>
       <div class="panel">
-        <h3>Sequence statistics <span class="right" id="genome-file"></span></h3>
-        <div class="grid cols-4" id="genome-stats"></div>
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Load genome <span class="right" id="genome-file"></span></h3>
+          <div class="btn-row">
+            <label class="btn sm" style="cursor:pointer">Upload FASTA<input type="file" id="genome-file-input" accept=".fasta,.fa,.fna" style="display:none"></label>
+            <button class="btn sm" id="genome-example2">Load example</button>
+            <button class="btn sm ghost" id="genome-clear2">Clear</button>
+          </div>
+        </div>
+        <div class="grid cols-4 mt-16" id="genome-stats"></div>
+        <div id="genome-view-error" class="mt-16"></div>
       </div>
       <div class="panel mt-16">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">Sequences <span class="right" id="rec-count"></span></h3>
+          <h3 style="margin-bottom:0">Sequence viewer <span class="right" id="gv-record-name"></span></h3>
+          <div class="btn-row">
+            <select id="gv-rec" style="max-width:280px"></select>
+          </div>
+        </div>
+        <div class="flex-between mt-16">
+          <div class="btn-row">
+            <button class="btn sm" id="gv-prev">← Prev window</button>
+            <button class="btn sm" id="gv-next">Next window →</button>
+          </div>
+          <span class="text-faint mono-sm" id="gv-range"></span>
+        </div>
+        <div class="seq-block mt-16" id="gv-seq" style="max-height:300px"></div>
+        <div class="hint mt-8" id="gv-hint">Windows of up to 10,000 bp are fetched from the loaded genome; coordinates are 0-based.</div>
+      </div>
+      <div class="panel mt-16">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Records <span class="right" id="rec-count"></span></h3>
           <input type="text" id="rec-search" placeholder="Filter records…" style="max-width:240px;padding:6px 10px;font-size:12px">
         </div>
         <div class="tbl-wrap mt-16">
@@ -217,6 +290,87 @@
           </tr></thead><tbody id="rec-table"></tbody></table>
         </div>
         <div id="genome-rec-detail" class="mt-16"></div>
+      </div>
+    </section>
+
+    <!-- ============ PERFORMANCE CENTER ============ -->
+    <section class="view" id="view-performance">
+      <div class="view-head">
+        <h1><span class="accent">Performance</span> Center</h1>
+        <p>Real CPU/GPU/Dask benchmarks on the currently loaded genome. Every number is measured at runtime — never estimated.</p>
+      </div>
+
+      <div class="grid cols-3">
+        <div class="panel"><h3>CPU engine</h3><div id="perf-cpu"></div></div>
+        <div class="panel"><h3>GPU engine</h3><div id="perf-gpu"></div></div>
+        <div class="panel"><h3>Dask engine</h3><div id="perf-dask"></div></div>
+      </div>
+
+      <div class="panel mt-16">
+        <h3>Run benchmark</h3>
+        <div id="perf-nogenome" class="empty-state" style="display:none;padding:20px">
+          <div class="big">No genome loaded</div>
+          <div>Load a genome in the Genome Explorer or Workspace first — benchmarks run on real input data.</div>
+        </div>
+        <div id="perf-form">
+          <div class="grid cols-2">
+            <div class="field">
+              <label for="bench-guide">Guide spacer (5′→3′)</label>
+              <input type="text" id="bench-guide" class="mono" value="CCCGGGGNNNNAAAACCCC">
+              <div class="hint">Same validation rules as analysis (IUPAC, 10–30 nt).</div>
+            </div>
+            <div class="field">
+              <label for="bench-backend">Backend</label>
+              <select id="bench-backend">
+                <option value="cpu">CPU (Numba JIT)</option>
+                <option value="gpu">GPU (CUDA)</option>
+                <option value="dask">Dask parallel</option>
+                <option value="auto">Auto — resolved backend</option>
+              </select>
+              <div class="hint" id="bench-backend-hint"></div>
+            </div>
+          </div>
+          <div class="grid cols-3">
+            <div class="field">
+              <label for="bench-pam">PAM pattern(s)</label>
+              <input type="text" id="bench-pam" class="mono" value="NGG">
+            </div>
+            <div class="field">
+              <label for="bench-mm">Max mismatches</label>
+              <input type="number" id="bench-mm" min="0" max="10" value="0">
+            </div>
+            <div class="field">
+              <label for="bench-chunk">Chunk size (bp)</label>
+              <input type="number" id="bench-chunk" value="1000000" min="1000">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="bench-run">▶ Run benchmark</button>
+            <button class="btn ghost" id="bench-clear">Clear history</button>
+            <div id="bench-status" class="run-status"></div>
+          </div>
+          <div class="progress-track mt-12" id="bench-progress-wrap" style="display:none"><div class="progress-fill" id="bench-progress"></div></div>
+          <div id="bench-error" class="mt-16"></div>
+        </div>
+      </div>
+
+      <div class="panel mt-16" id="bench-results-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Benchmark history <span class="right" id="bench-count"></span></h3>
+        </div>
+        <div class="tbl-wrap mt-16">
+          <table class="tbl"><thead><tr>
+            <th>Recorded</th><th>Backend</th><th>Input</th><th>Bases</th><th>Chunks</th>
+            <th>Align time</th><th>Total time</th><th>Throughput</th><th>Peak mem</th><th>Candidates</th><th></th>
+          </tr></thead><tbody id="bench-table"></tbody></table>
+        </div>
+        <div id="bench-compare" class="mt-16"></div>
+      </div>
+
+      <div class="notice mt-16" style="font-size:12px">
+        Timings are wall-clock <code>perf_counter</code> measurements on this machine; throughput is bases scanned per second of
+        alignment time. GPU rows include measured host→device transfer, kernel execution, and device→host copy times plus VRAM
+        usage when available. Results depend on input size, chunking, JIT warm-up, and system load — compare like-for-like runs only.
       </div>
     </section>
 

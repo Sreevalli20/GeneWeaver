@@ -53,8 +53,13 @@ def main():
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
 
         page.goto(BASE, wait_until="networkidle", timeout=60000)
-        page.wait_for_selector("#run-analysis", timeout=60000)
-        page.wait_for_timeout(1200)
+        page.wait_for_selector("#view-dashboard.active", timeout=60000)
+        page.wait_for_timeout(800)
+        check("app loads (dashboard)", "Research" in page.content() and "Dashboard" in page.content())
+        shot(page, "00_dashboard")
+        page.click('button.nav-item[data-view="workspace"]')
+        page.wait_for_selector("#run-analysis", state="visible", timeout=30000)
+        page.wait_for_timeout(600)
         check("app loads (workspace)", "Run analysis" in page.content())
         shot(page, "01_workspace_empty")
 

@@ -16,8 +16,7 @@
       <div class="brand-sub">CRISPR Guide Analyzer</div>
     </div>
     <nav id="nav">
-      <button class="nav-item active" data-view="dashboard"><span class="ico">◈</span>Dashboard</button>
-      <button class="nav-item" data-view="workspace"><span class="ico">⌂</span>Analysis<span class="badge" id="nav-job-badge" style="display:none"></span></button>
+      <button class="nav-item active" data-view="workspace"><span class="ico">◈</span>Workspace<span class="badge" id="nav-job-badge" style="display:none"></span></button>
       <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome Explorer</button>
       <button class="nav-item" data-view="performance"><span class="ico">⚡</span>Performance</button>
       <button class="nav-item" data-view="system"><span class="ico">⚙</span>System</button>
@@ -28,7 +27,7 @@
   <main id="main">
 
     <!-- ============ DASHBOARD ============ -->
-    <section class="view active" id="view-dashboard">
+    <section class="view" id="view-dashboard">
       <div class="view-head">
         <h1>Research <span class="accent">Dashboard</span></h1>
         <p>GeneWeaver scans a genome for CRISPR guide matches on both strands, scores candidate off-target sites with a documented heuristic, and exports reproducible reports — all measured, nothing simulated.</p>
@@ -72,7 +71,7 @@
     </section>
 
     <!-- ============ WORKSPACE (single analysis workflow) ============ -->
-    <section class="view" id="view-workspace">
+    <section class="view active" id="view-workspace">
       <div class="view-head">
         <h1>Analysis <span class="accent">Workspace</span></h1>
         <p>Load a genome, configure a guide, run the alignment engine, inspect candidates nucleotide-by-nucleotide, and export a report — all on one screen.</p>
@@ -168,7 +167,7 @@
       <!-- 4 · Results explorer -->
       <div class="panel mt-16" id="results-panel" style="display:none">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">4 · Results <span class="right" id="res-summary"></span></h3>
+          <h3 style="margin-bottom:0">3 · Results <span class="right" id="res-summary"></span></h3>
         </div>
         <div class="toolbar mt-16">
           <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
@@ -183,7 +182,7 @@
         </div>
         <div class="tbl-wrap" style="max-height:46vh;overflow-y:auto">
           <table class="tbl"><thead><tr>
-            <th>#</th><th>Score</th><th>Locus</th><th>Strand</th><th>MM</th><th>PAM</th><th>Type</th><th>Matched protospacer</th>
+            <th>#</th><th>Score</th><th>Chromosome</th><th>Position</th><th>Strand</th><th>Mismatches</th><th>PAM</th><th>Type</th><th>Matched protospacer</th>
           </tr></thead><tbody id="res-table"></tbody></table>
         </div>
         <div id="res-empty" class="empty-state mt-16" style="display:none">
@@ -192,10 +191,17 @@
         </div>
       </div>
 
+      <!-- Execution metrics — real measured values from the completed run -->
+      <div class="panel mt-16" id="exec-panel" style="display:none">
+        <h3>Execution <span class="right" id="exec-backend"></span></h3>
+        <div class="grid cols-4" id="exec-stats"></div>
+        <div class="hint mt-8" id="exec-note" style="font-size:11.5px"></div>
+      </div>
+
       <!-- 5 · Alignment inspector -->
       <div class="panel mt-16" id="aln-panel" style="display:none">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">5 · Alignment inspector</h3>
+          <h3 style="margin-bottom:0">4 · Alignment inspector</h3>
           <div class="btn-row">
             <button class="btn sm" id="aln-prev">← Prev</button>
             <button class="btn sm" id="aln-next">Next →</button>
@@ -225,7 +231,7 @@
       <!-- 6 · Export -->
       <div class="panel mt-16" id="export-panel" style="display:none">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">6 · Export report</h3>
+          <h3 style="margin-bottom:0">5 · Export report</h3>
           <span class="text-faint" style="font-size:12px">Generated from the latest completed analysis only.</span>
         </div>
         <div class="btn-row mt-16">

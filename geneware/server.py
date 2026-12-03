@@ -172,6 +172,7 @@ def _analysis_summary(analysis: Any) -> dict[str, Any]:
         "score_summary": analysis.score_summary,
         "scan_stats": analysis.stats.to_dict(),
         "sequence_stats": analysis.sequence_stats,
+        "extra": analysis.extra,
     }
 
 

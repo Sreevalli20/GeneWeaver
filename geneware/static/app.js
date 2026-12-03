@@ -580,9 +580,51 @@ function renderRunStatus() {
   if (s) {
     statusEl.innerHTML = `<div class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:10px 14px">✓ Analysis complete on <b>${esc(s.processing_method)}</b> — ${fmtInt(s.candidate_count)} candidates in ${fmtSec(s.elapsed_seconds)}.</div>`;
     $("#run-elapsed").textContent = fmtSec(s.total_seconds != null ? s.total_seconds : s.elapsed_seconds);
+    renderExecPanel(s);
   } else {
     statusEl.innerHTML = `<div class="notice" style="padding:10px 14px">Analysis finished.</div>`;
   }
+}
+
+/* ---------------- execution metrics (real measured values) ---------------- */
+function renderExecPanel(s) {
+  const panel = $("#exec-panel");
+  if (!panel || !s) return;
+  panel.style.display = "";
+  $("#exec-backend").textContent = s.processing_method || s.backend || "";
+  const ex = s.extra || {};
+  const st = s.scan_stats || {};
+  const elapsed = s.elapsed_seconds || 0;
+  const bases = st.bases_processed || 0;
+  const throughput = elapsed > 0 && bases > 0 ? Math.round(bases / elapsed) : null;
+  const mem = ex.memory_peak_bytes;
+
+  const items = [
+    ["Scan time (align)", fmtSec(elapsed)],
+    ["Total time", fmtSec(ex.total_seconds)],
+    ["Throughput", throughput != null ? fmtInt(throughput) + " bp/s" : "—"],
+    ["Bases scanned", fmtBases(bases)],
+    ["Windows evaluated", fmtInt(st.windows_evaluated)],
+    ["Chunks scanned", ex.chunks_total != null
+      ? `${fmtInt(st.chunks_scanned)} / ${fmtInt(ex.chunks_total)}`
+      : fmtInt(st.chunks_scanned)],
+    ["Peak memory", mem != null ? (mem / 1048576).toFixed(1) + " MiB" : "n/a"],
+    ["Candidates", fmtInt(s.candidate_count)],
+  ];
+  const gt = ex.gpu_timing;
+  if (gt) {
+    items.push(["GPU H2D / kernel / D2H",
+      `${fmtSec(gt.h2d_seconds)} / ${fmtSec(gt.kernel_seconds)} / ${fmtSec(gt.d2h_seconds)}`]);
+    if (gt.vram_used_mb != null) items.push(["GPU VRAM used", gt.vram_used_mb.toFixed(1) + " MiB"]);
+  }
+  if (ex.dask_backend) items.push(["Dask backend", String(ex.dask_backend)]);
+  if (ex.workers != null) items.push(["Workers", String(ex.workers)]);
+
+  $("#exec-stats").innerHTML = items.map(([k, v]) =>
+    `<div class="stat"><div class="label">${esc(k)}</div><div class="value small mono-sm" style="font-size:14px">${esc(v)}</div></div>`).join("");
+  $("#exec-note").textContent =
+    "All values are measured on this machine at runtime (wall-clock perf_counter; memory via tracemalloc). " +
+    "Throughput = bases scanned ÷ alignment time.";
 }
 
 /* ---------------- results ---------------- */
@@ -604,6 +646,7 @@ function resetResults() {
   $("#results-panel").style.display = "none";
   $("#aln-panel").style.display = "none";
   $("#export-panel").style.display = "none";
+  $("#exec-panel").style.display = "none";
   renderWorkspaceChrome();
 }
 
@@ -612,6 +655,7 @@ function showResultsPanel() {
   if (!s) return;
   $("#results-panel").style.display = "";
   $("#export-panel").style.display = "";
+  renderExecPanel(s);
   renderWorkspaceChrome();
 }
 
@@ -652,7 +696,8 @@ function renderResults() {
     <tr data-rank="${c.rank}" class="${state.selectedRank === c.rank ? "selected" : ""}">
       <td class="num">${c.rank}</td>
       <td><div class="score-cell"><div class="score-bar"><i style="width:${Math.max(0, Math.min(100, c.score))}%"></i></div><span class="score-num">${c.score.toFixed(0)}</span></div></td>
-      <td class="num">${esc(c.chromosome)}:${fmtInt(c.start)}${c.strand === "-" ? "←" : "→"}</td>
+      <td class="num">${esc(c.chromosome)}</td>
+      <td class="num">${fmtInt(c.start)}–${fmtInt(c.end)}</td>
       <td><span class="badge ${c.strand === "+" ? "strand-plus" : "strand-minus"}">${c.strand === "+" ? "+" : "−"}</span></td>
       <td class="num">${c.mismatches}</td>
       <td class="seq">${esc(c.pam)} <span class="${c.pam_compatible ? "pam-ok" : "pam-bad"}" style="font-size:10px">${c.pam_compatible ? "✓" : "✗"}</span></td>
@@ -706,7 +751,7 @@ async function renderAlignment() {
     `<div class="stat"><div class="label">${k}</div><div class="value small mono-sm" style="font-size:13px">${esc(v)}</div></div>`).join("");
 
   renderAlignmentGrid(a);
-  $("#aln-context").textContent = a.plus_context || "—";
+  $("#aln-context").innerHTML = a.plus_context ? colorSeq(a.plus_context) : "—";
   const b = a.score_breakdown || {};
   const rows = [
     ["Start score", "100.0"],

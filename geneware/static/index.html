@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GeneWeaver — CRISPR Guide Analyzer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f766e'/%3E%3Ctext x='16' y='22' font-size='17' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EG%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
@@ -16,10 +17,11 @@
       <div class="brand-sub">CRISPR Guide Analyzer</div>
     </div>
     <nav id="nav">
-      <button class="nav-item active" data-view="workspace"><span class="ico">◈</span>Workspace<span class="badge" id="nav-job-badge" style="display:none"></span></button>
-      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome Explorer</button>
+      <button class="nav-item active" data-view="dashboard"><span class="ico">⌂</span>Home</button>
+      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome Workspace</button>
+      <button class="nav-item" data-view="workspace"><span class="ico">◎</span>Guide Configuration<span class="badge" id="nav-job-badge" style="display:none"></span></button>
       <button class="nav-item" data-view="performance"><span class="ico">⚡</span>Performance</button>
-      <button class="nav-item" data-view="system"><span class="ico">⚙</span>System</button>
+      <button class="nav-item" data-view="reports"><span class="ico">⬇</span>Research Reports</button>
     </nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
@@ -27,10 +29,10 @@
   <main id="main">
 
     <!-- ============ DASHBOARD ============ -->
-    <section class="view" id="view-dashboard">
+    <section class="view active" id="view-dashboard">
       <div class="view-head">
-        <h1>Research <span class="accent">Dashboard</span></h1>
-        <p>GeneWeaver scans a genome for CRISPR guide matches on both strands, scores candidate off-target sites with a documented heuristic, and exports reproducible reports — all measured, nothing simulated.</p>
+        <h1>GeneWeaver <span class="accent">Home</span></h1>
+        <p>CRISPR guide design and off-target screening. Load a genome, configure a guide, and GeneWeaver scans every position on both strands, ranks candidate sites, and produces exportable research reports.</p>
       </div>
 
       <div class="grid cols-3">
@@ -43,7 +45,7 @@
           <div id="dash-last"></div>
         </div>
         <div class="panel">
-          <h3>Execution backends</h3>
+          <h3>Processing capabilities</h3>
           <div id="dash-backends"></div>
         </div>
       </div>
@@ -51,16 +53,16 @@
       <div class="panel mt-16">
         <div class="flex-between">
           <h3 style="margin-bottom:0">Recent analyses</h3>
-          <button class="btn primary" onclick="go('workspace')">Begin analysis →</button>
+          <button class="btn primary" onclick="go('workspace')">Start an analysis →</button>
         </div>
         <div class="tbl-wrap mt-16">
           <table class="tbl"><thead><tr>
-            <th>Finished (UTC)</th><th>Backend</th><th>Guide</th><th>Candidates</th><th>Scan time</th><th>Genome</th>
+            <th>Finished (UTC)</th><th>Processing</th><th>Guide</th><th>Candidates</th><th>Scan time</th><th>Genome</th>
           </tr></thead><tbody id="dash-history"></tbody></table>
         </div>
         <div id="dash-history-empty" class="empty-state mt-16" style="display:none;padding:24px">
           <div class="big">No analyses yet</div>
-          <div>Load a genome and run your first scan from the Analysis workspace.</div>
+          <div>Load a genome and run your first scan from Guide Configuration.</div>
         </div>
       </div>
 
@@ -71,16 +73,16 @@
     </section>
 
     <!-- ============ WORKSPACE (single analysis workflow) ============ -->
-    <section class="view active" id="view-workspace">
+    <section class="view" id="view-workspace">
       <div class="view-head">
-        <h1>Analysis <span class="accent">Workspace</span></h1>
-        <p>Load a genome, configure a guide, run the alignment engine, inspect candidates nucleotide-by-nucleotide, and export a report — all on one screen.</p>
+        <h1>Guide <span class="accent">Configuration</span></h1>
+        <p>Configure the guide, PAM, and search scope, then start the analysis. Progress, off-target results, and the DNA alignment viewer appear below as the run completes.</p>
       </div>
 
       <!-- 1 · Genome -->
       <div class="panel">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">1 · Genome <span class="right" id="ws-genome-name"></span></h3>
+          <h3 style="margin-bottom:0">Genome workspace <span class="right" id="ws-genome-name"></span></h3>
           <div class="btn-row">
             <label class="btn sm" style="cursor:pointer">Upload FASTA<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
             <button class="btn sm" id="genome-example">Example</button>
@@ -100,7 +102,7 @@
 
       <!-- 2 · Guide configuration -->
       <div class="panel mt-16">
-        <h3>2 · Guide configuration</h3>
+        <h3>Guide configuration</h3>
         <div class="grid cols-2">
           <div>
             <div class="field">
@@ -132,14 +134,14 @@
               <div class="hint">When off, PAM-incompatible sites are kept and scored lower.</div>
             </div>
             <details class="field" style="margin-bottom:0">
-              <summary style="cursor:pointer;font-size:12px;color:var(--text-faint)">Advanced — processing backend</summary>
+              <summary style="cursor:pointer;font-size:12px;color:var(--text-faint)">Advanced — processing mode</summary>
               <div class="mt-8">
-                <label for="backend-select" style="font-size:12px;color:var(--text-dim)">Backend</label>
+                <label for="backend-select" style="font-size:12px;color:var(--text-dim)">Processing mode</label>
                 <select id="backend-select" class="mt-8">
-                  <option value="auto">Auto — best available</option>
-                  <option value="cpu">CPU (Numba JIT)</option>
-                  <option value="gpu">GPU (CUDA)</option>
-                  <option value="dask">Dask parallel</option>
+                  <option value="auto">Automatic — recommended</option>
+                  <option value="cpu">CPU</option>
+                  <option value="gpu">GPU — accelerated</option>
+                  <option value="dask">Distributed CPU</option>
                 </select>
                 <div class="hint" id="backend-hint"></div>
               </div>
@@ -147,16 +149,18 @@
           </div>
         </div>
 
-        <!-- 3 · Run -->
-        <div class="run-bar mt-16">
+        <!-- 3 · Start analysis + live progress -->
+        <h3 class="mt-16" style="margin-bottom:10px">Start analysis</h3>
+        <div class="run-bar">
           <button class="btn primary" id="run-analysis" style="padding:12px 30px;font-size:15px">
-            ▶ Run analysis
+            ▶ Start Analysis
           </button>
           <button class="btn danger" id="cancel-analysis" style="display:none">■ Cancel</button>
           <div id="run-status" class="run-status"></div>
         </div>
         <div class="config-summary mt-16" id="config-summary" style="display:none"></div>
-        <div class="progress-track mt-12" id="run-progress-wrap" style="display:none"><div class="progress-fill" id="run-progress"></div></div>
+        <h3 class="mt-16" style="margin-bottom:10px">Analysis progress</h3>
+        <div class="progress-track" id="run-progress-wrap" style="display:none"><div class="progress-fill" id="run-progress"></div></div>
         <div class="flex-between mt-8" id="run-meta" style="display:none;font-size:12px">
           <span class="text-faint mono-sm" id="run-chunks"></span>
           <span class="text-faint mono-sm" id="run-elapsed"></span>
@@ -164,10 +168,10 @@
         <div id="run-error" class="mt-16"></div>
       </div>
 
-      <!-- 4 · Results explorer -->
+      <!-- 4 · Off-target results -->
       <div class="panel mt-16" id="results-panel" style="display:none">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">3 · Results <span class="right" id="res-summary"></span></h3>
+          <h3 style="margin-bottom:0">Off-target results <span class="right" id="res-summary"></span></h3>
         </div>
         <div class="toolbar mt-16">
           <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
@@ -193,15 +197,15 @@
 
       <!-- Execution metrics — real measured values from the completed run -->
       <div class="panel mt-16" id="exec-panel" style="display:none">
-        <h3>Execution <span class="right" id="exec-backend"></span></h3>
+        <h3>Run metrics <span class="right" id="exec-backend"></span></h3>
         <div class="grid cols-4" id="exec-stats"></div>
         <div class="hint mt-8" id="exec-note" style="font-size:11.5px"></div>
       </div>
 
-      <!-- 5 · Alignment inspector -->
+      <!-- 5 · DNA alignment -->
       <div class="panel mt-16" id="aln-panel" style="display:none">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">4 · Alignment inspector</h3>
+          <h3 style="margin-bottom:0">DNA alignment</h3>
           <div class="btn-row">
             <button class="btn sm" id="aln-prev">← Prev</button>
             <button class="btn sm" id="aln-next">Next →</button>
@@ -228,33 +232,17 @@
         </div>
       </div>
 
-      <!-- 6 · Export -->
-      <div class="panel mt-16" id="export-panel" style="display:none">
-        <div class="flex-between">
-          <h3 style="margin-bottom:0">5 · Export report</h3>
-          <span class="text-faint" style="font-size:12px">Generated from the latest completed analysis only.</span>
-        </div>
-        <div class="btn-row mt-16">
-          <a class="btn" href="/api/reports/csv">⬇ CSV</a>
-          <a class="btn" href="/api/reports/json">⬇ JSON</a>
-          <a class="btn" href="/api/reports/html">⬇ HTML</a>
-          <a class="btn" href="/api/reports/pdf">⬇ PDF</a>
-          <a class="btn ghost" href="/api/reports/html?inline=1" target="_blank">Preview HTML ↗</a>
-        </div>
-        <div class="hint mt-8" style="font-size:11.5px">The ranking score is an experimental heuristic, not a validated biological prediction.</div>
-      </div>
-
       <div id="ws-empty" class="empty-state mt-16">
         <div class="big">Start an analysis</div>
-        <div>Load a genome above (or the example), set a guide, and press <b>Run analysis</b>.</div>
+        <div>Load a genome above (or the example), set a guide, and press <b>Start Analysis</b>.</div>
       </div>
     </section>
 
     <!-- ============ GENOME EXPLORER ============ -->
     <section class="view" id="view-genome">
       <div class="view-head">
-        <h1>Genome <span class="accent">Explorer</span></h1>
-        <p>Records, statistics, and a browsable sequence viewer for the loaded FASTA file.</p>
+        <h1>Genome <span class="accent">Workspace</span></h1>
+        <p>Upload a genome, inspect its records and statistics, and browse the sequence.</p>
       </div>
       <div class="panel">
         <div class="flex-between">
@@ -302,21 +290,21 @@
     <!-- ============ PERFORMANCE CENTER ============ -->
     <section class="view" id="view-performance">
       <div class="view-head">
-        <h1><span class="accent">Performance</span> Center</h1>
-        <p>Real CPU/GPU/Dask benchmarks on the currently loaded genome. Every number is measured at runtime — never estimated.</p>
+        <h1><span class="accent">Performance</span></h1>
+        <p>Measured scan performance on the currently loaded genome. Every number is timed on this machine during the run — never estimated.</p>
       </div>
 
       <div class="grid cols-3">
-        <div class="panel"><h3>CPU engine</h3><div id="perf-cpu"></div></div>
-        <div class="panel"><h3>GPU engine</h3><div id="perf-gpu"></div></div>
-        <div class="panel"><h3>Dask engine</h3><div id="perf-dask"></div></div>
+        <div class="panel"><h3>CPU processing</h3><div id="perf-cpu"></div></div>
+        <div class="panel"><h3>GPU acceleration</h3><div id="perf-gpu"></div></div>
+        <div class="panel"><h3>Distributed processing</h3><div id="perf-dask"></div></div>
       </div>
 
       <div class="panel mt-16">
         <h3>Run benchmark</h3>
         <div id="perf-nogenome" class="empty-state" style="display:none;padding:20px">
           <div class="big">No genome loaded</div>
-          <div>Load a genome in the Genome Explorer or Workspace first — benchmarks run on real input data.</div>
+          <div>Load a genome in the Genome Workspace or Guide Configuration first — benchmarks run on real input data.</div>
         </div>
         <div id="perf-form">
           <div class="grid cols-2">
@@ -326,12 +314,12 @@
               <div class="hint">Same validation rules as analysis (IUPAC, 10–30 nt).</div>
             </div>
             <div class="field">
-              <label for="bench-backend">Backend</label>
+              <label for="bench-backend">Processing mode</label>
               <select id="bench-backend">
-                <option value="cpu">CPU (Numba JIT)</option>
-                <option value="gpu">GPU (CUDA)</option>
-                <option value="dask">Dask parallel</option>
-                <option value="auto">Auto — resolved backend</option>
+                <option value="auto">Automatic — recommended</option>
+                <option value="cpu">CPU</option>
+                <option value="gpu">GPU — accelerated</option>
+                <option value="dask">Distributed CPU</option>
               </select>
               <div class="hint" id="bench-backend-hint"></div>
             </div>
@@ -366,7 +354,7 @@
         </div>
         <div class="tbl-wrap mt-16">
           <table class="tbl"><thead><tr>
-            <th>Recorded</th><th>Backend</th><th>Input</th><th>Bases</th><th>Chunks</th>
+            <th>Recorded</th><th>Processing</th><th>Input</th><th>Bases</th><th>Chunks</th>
             <th>Align time</th><th>Total time</th><th>Throughput</th><th>Peak mem</th><th>Candidates</th><th></th>
           </tr></thead><tbody id="bench-table"></tbody></table>
         </div>
@@ -374,23 +362,46 @@
       </div>
 
       <div class="notice mt-16" style="font-size:12px">
-        Timings are wall-clock <code>perf_counter</code> measurements on this machine; throughput is bases scanned per second of
-        alignment time. GPU rows include measured host→device transfer, kernel execution, and device→host copy times plus VRAM
-        usage when available. Results depend on input size, chunking, JIT warm-up, and system load — compare like-for-like runs only.
+        Timings are wall-clock measurements taken on this machine during each run; throughput is bases scanned per second.
+        Results depend on genome size, processing mode, and system load — compare like-for-like runs only.
       </div>
     </section>
 
-    <!-- ============ SYSTEM ============ -->
-    <section class="view" id="view-system">
+    <!-- ============ RESEARCH REPORTS ============ -->
+    <section class="view" id="view-reports">
       <div class="view-head">
-        <h1><span class="accent">System</span> information</h1>
-        <p>Environment and backend diagnostics. None of this changes analysis results.</p>
+        <h1>Research <span class="accent">Reports</span></h1>
+        <p>Download the results of your latest completed analysis as a publication-ready file.</p>
       </div>
-      <div class="grid cols-2">
-        <div class="panel"><h3>Runtime</h3><div id="sys-runtime"></div></div>
-        <div class="panel"><h3>Backends</h3><div id="sys-backends"></div></div>
+      <div class="panel" id="export-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Download report</h3>
+          <span class="text-faint" style="font-size:12px">Generated from the latest completed analysis only.</span>
+        </div>
+        <div class="btn-row mt-16">
+          <a class="btn" href="/api/reports/csv">⬇ CSV</a>
+          <a class="btn" href="/api/reports/json">⬇ JSON</a>
+          <a class="btn" href="/api/reports/html">⬇ HTML</a>
+          <a class="btn" href="/api/reports/pdf">⬇ PDF</a>
+          <a class="btn ghost" href="/api/reports/html?inline=1" target="_blank">Preview HTML ↗</a>
+        </div>
+        <div class="hint mt-8" style="font-size:11.5px">Reports contain every ranked candidate with locus, PAM, mismatches, alignment context, and the experimental ranking score — not a validated biological prediction.</div>
       </div>
-      <div class="panel mt-16"><h3>Last analysis</h3><div id="sys-last"></div></div>
+      <div class="panel mt-16">
+        <h3>About the results</h3>
+        <p class="text-dim" style="font-size:13px;line-height:1.7">
+          GeneWeaver reports <b>computationally predicted</b> protospacer matches ranked by an experimental
+          heuristic (<code>geneware-heuristic-v1</code>). Candidates are hypotheses for follow-up —
+          they are not confirmed off-target mutations and should be validated experimentally before use in a study.
+        </p>
+      </div>
+      <div id="reports-empty" class="empty-state mt-16">
+        <div class="big">No analysis results yet</div>
+        <div>Run an analysis from Guide Configuration — the download buttons appear here when it completes.</div>
+        <div class="btn-row" style="justify-content:center;margin-top:16px">
+          <button class="btn primary" onclick="go('workspace')">Go to Guide Configuration</button>
+        </div>
+      </div>
     </section>
 
   </main>

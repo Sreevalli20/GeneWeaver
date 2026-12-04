@@ -42,6 +42,21 @@ const fmtBases = (n) => {
 const fmtSec = (s) => (s == null ? "—" : s < 1 ? (s * 1000).toFixed(0) + " ms" : s.toFixed(2) + " s");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+/* Friendly label for internal processing-method strings (e.g. "cpu/sequential"). */
+const MODE_LABELS = {
+  cpu: "CPU", gpu: "GPU", dask: "Distributed CPU", auto: "Automatic",
+  sequential: "sequential", processes: "parallel", threads: "parallel",
+  cuda: "accelerated", numba: "accelerated", distributed: "distributed",
+};
+function modeLabel(m) {
+  if (!m) return "—";
+  return String(m).split("/").map((p) => MODE_LABELS[p] || p).join(" · ");
+}
+/* Friendly label for the processing-mode <select> value. */
+function backendLabel(v) {
+  return { auto: "Automatic", cpu: "CPU", gpu: "GPU", dask: "Distributed CPU" }[v] || v;
+}
+
 /* ---------------- router ---------------- */
 function go(view) {
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
@@ -49,7 +64,7 @@ function go(view) {
   if (view === "dashboard") renderDashboard();
   if (view === "genome") { renderGenome(); initSequenceViewer(); renderSequenceViewer(); }
   if (view === "performance") renderPerformance();
-  if (view === "system") renderSystem();
+  if (view === "reports") renderReports();
   $("#main").scrollTop = 0;
 }
 $$(".nav-item").forEach((b) => (b.onclick = () => go(b.dataset.view)));
@@ -67,6 +82,7 @@ async function boot() {
   await refreshBenchmarks();
   initSequenceViewer();
   renderDashboard();
+  renderConfigHints();
   startPolling();
 }
 
@@ -97,19 +113,18 @@ function startPolling() {
 /* ---------------- system ---------------- */
 function renderSidebarFoot() {
   const s = state.system || {};
-  const gpu = s.gpu || {};
+  const g = state.genome || {};
   const chips = [
-    `v${s.version || "?"}`,
-    `Py ${s.python || "?"}`,
-    gpu.available ? `GPU: ${gpu.backend || "cuda"}` : "GPU: off",
-    (s.dask || {}).available ? "Dask ✓" : "Dask —",
+    `GeneWeaver v${s.version || "?"}`,
+    g.loaded ? "Genome loaded" : "No genome loaded",
   ];
   $("#sidebar-foot").innerHTML = chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("");
   const hint = $("#backend-hint");
+  const gpu = s.gpu || {};
   if (hint && s.gpu) {
     hint.textContent = gpu.available
-      ? `GPU detected: ${gpu.device_name || gpu.backend}. 'Auto' will prefer GPU.`
-      : `GPU unavailable (${gpu.reason || "no CUDA device"}); CPU/Dask will be used.`;
+      ? "GPU acceleration is available — 'Automatic' will use it."
+      : "GPU acceleration is not available on this machine — CPU processing will be used.";
   }
 }
 
@@ -118,11 +133,11 @@ function buildBackendOptions() {
   const gpu = s.gpu || {};
   const dask = s.dask || {};
   const opts = [
-    ["auto", "Auto — best available"],
-    ["cpu", "CPU (Numba JIT)"],
+    ["auto", "Automatic — recommended"],
+    ["cpu", "CPU"],
   ];
-  if (gpu.available) opts.push(["gpu", "GPU (CUDA) — " + (gpu.device_name || "detected")]);
-  if (dask.available) opts.push(["dask", "Dask parallel CPU"]);
+  if (gpu.available) opts.push(["gpu", "GPU — accelerated"]);
+  if (dask.available) opts.push(["dask", "Distributed CPU"]);
   $("#backend-select").innerHTML = opts
     .map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
 }
@@ -165,7 +180,7 @@ function renderDashboard() {
     $("#dash-last").innerHTML = `
       <div class="stat"><div class="label">Status</div><div class="value small" style="color:var(--ok)">Complete</div></div>
       <div class="config-summary mt-16">
-        ${[["Backend", s.processing_method || s.backend],
+        ${[["Processing", modeLabel(s.processing_method || s.backend)],
            ["Guide", s.guide],
            ["Candidates", fmtInt(s.candidate_count)],
            ["Scan time", fmtSec(s.elapsed_seconds)],
@@ -176,16 +191,16 @@ function renderDashboard() {
     $("#dash-last").innerHTML = `<div class="stat"><div class="value small text-faint">No analysis has been run this session.</div></div>`;
   }
 
-  // Backend availability
+  // Processing capabilities
   const sys = state.system || {};
   const gpu = sys.gpu || {};
   const dask = sys.dask || {};
   const rows = [
-    ["CPU aligner", "Numba JIT" + (sys.numba ? ` ${sys.numba}` : " — pure-Python fallback"), "var(--ok)"],
-    ["GPU (CUDA)", gpu.available
-      ? `${gpu.device_name || gpu.backend} · CC ${gpu.compute_capability || "?"}`
-      : "Unavailable — " + (gpu.reason || "no CUDA device"), gpu.available ? "var(--ok)" : "var(--warn)"],
-    ["Dask", dask.available ? "Available — worker processes" : "Not installed", dask.available ? "var(--ok)" : "var(--text-faint)"],
+    ["CPU processing", "Optimized genome scan engine", "var(--ok)"],
+    ["GPU acceleration", gpu.available
+      ? `${gpu.device_name || "GPU"} detected`
+      : "Not available — CPU processing will be used", gpu.available ? "var(--ok)" : "var(--text-faint)"],
+    ["Distributed processing", dask.available ? "Available — uses multiple CPU workers" : "Not available", dask.available ? "var(--ok)" : "var(--text-faint)"],
   ];
   $("#dash-backends").innerHTML = rows.map(([k, v, c]) => `
     <div class="stat"><div class="label">${k}</div>
@@ -198,7 +213,7 @@ function renderDashboard() {
     const m = h.summary || {};
     return `<tr>
       <td class="num">${esc((h.finished || "").replace("T", " ").slice(0, 19))}</td>
-      <td>${esc(m.processing_method || m.backend || "—")}</td>
+      <td>${esc(modeLabel(m.processing_method || m.backend))}</td>
       <td class="seq">${esc(m.guide || "—")}</td>
       <td class="num">${fmtInt(m.candidate_count)}</td>
       <td class="num">${fmtSec(m.elapsed_seconds)}</td>
@@ -248,6 +263,7 @@ function renderGenomeBar() {
   $("#rec-select").innerHTML = recs
     .map((r, i) => `<option value="${i}">${esc(r.id)} — ${fmtInt(r.length)} bp</option>`).join("");
   showRecordPreview(0);
+  renderSidebarFoot();
 }
 
 function showRecordPreview(idx) {
@@ -465,7 +481,7 @@ function renderConfigHints() {
   cs.style.display = "";
   cs.innerHTML = `<div class="flex-between" style="font-size:12px">
     <span class="k">Configuration</span>
-    <span>PAM <b class="v">${esc(pams.join(", ") || "—")}</b> · strands <b class="v">${esc(strands.join(" + ") || "—")}</b> · max MM <b class="v">${$("#mm-range").value}</b> · require PAM <b class="v">${$("#require-pam").checked ? "yes" : "no"}</b> · backend <b class="v">${esc($("#backend-select").value)}</b></span>
+    <span>PAM <b class="v">${esc(pams.join(", ") || "—")}</b> · strands <b class="v">${esc(strands.join(" + ") || "—")}</b> · max MM <b class="v">${$("#mm-range").value}</b> · require PAM <b class="v">${$("#require-pam").checked ? "yes" : "no"}</b> · mode <b class="v">${esc(backendLabel($("#backend-select").value))}</b></span>
   </div>`;
 }
 ["guide-input", "pam-input", "strand-plus", "strand-minus", "mm-range", "require-pam", "backend-select"]
@@ -543,14 +559,14 @@ function renderRunStatus() {
   $("#cancel-analysis").style.display = st === "running" ? "" : "none";
 
   if (st === "idle") {
-    statusEl.innerHTML = `<span class="text-faint" style="font-size:12.5px">Ready — press Run analysis to scan the loaded genome.</span>`;
+    statusEl.innerHTML = `<span class="text-faint" style="font-size:12.5px">Ready — press Start Analysis to scan the loaded genome.</span>`;
     progWrap.style.display = "none"; meta.style.display = "none";
     $("#run-error").innerHTML = "";
     return;
   }
   if (st === "running") {
     const pct = j.progress_total ? j.progress_done / j.progress_total : 0;
-    statusEl.innerHTML = `<div class="notice" style="padding:10px 14px"><span class="spinner"></span> <b>${esc(j.message || "running")}</b> — real backend execution.</div>`;
+    statusEl.innerHTML = `<div class="notice" style="padding:10px 14px"><span class="spinner"></span> <b>${esc(j.message || "running")}</b> — scanning the genome.</div>`;
     progWrap.style.display = "";
     meta.style.display = "flex";
     $("#run-progress").style.width = Math.max(2, Math.round(pct * 100)) + "%";
@@ -578,7 +594,7 @@ function renderRunStatus() {
   $("#run-chunks").textContent = "complete";
   const s = j.summary;
   if (s) {
-    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:10px 14px">✓ Analysis complete on <b>${esc(s.processing_method)}</b> — ${fmtInt(s.candidate_count)} candidates in ${fmtSec(s.elapsed_seconds)}.</div>`;
+    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:10px 14px">✓ Analysis complete — ${fmtInt(s.candidate_count)} candidates found in ${fmtSec(s.elapsed_seconds)} (${modeLabel(s.processing_method)}).</div>`;
     $("#run-elapsed").textContent = fmtSec(s.total_seconds != null ? s.total_seconds : s.elapsed_seconds);
     renderExecPanel(s);
   } else {
@@ -591,7 +607,7 @@ function renderExecPanel(s) {
   const panel = $("#exec-panel");
   if (!panel || !s) return;
   panel.style.display = "";
-  $("#exec-backend").textContent = s.processing_method || s.backend || "";
+  $("#exec-backend").textContent = modeLabel(s.processing_method || s.backend);
   const ex = s.extra || {};
   const st = s.scan_stats || {};
   const elapsed = s.elapsed_seconds || 0;
@@ -613,18 +629,18 @@ function renderExecPanel(s) {
   ];
   const gt = ex.gpu_timing;
   if (gt) {
-    items.push(["GPU H2D / kernel / D2H",
+    items.push(["GPU transfer / compute / copy",
       `${fmtSec(gt.h2d_seconds)} / ${fmtSec(gt.kernel_seconds)} / ${fmtSec(gt.d2h_seconds)}`]);
-    if (gt.vram_used_mb != null) items.push(["GPU VRAM used", gt.vram_used_mb.toFixed(1) + " MiB"]);
+    if (gt.vram_used_mb != null) items.push(["GPU memory used", gt.vram_used_mb.toFixed(1) + " MiB"]);
   }
-  if (ex.dask_backend) items.push(["Dask backend", String(ex.dask_backend)]);
-  if (ex.workers != null) items.push(["Workers", String(ex.workers)]);
+  if (ex.dask_backend) items.push(["Distributed backend", String(ex.dask_backend)]);
+  if (ex.workers != null) items.push(["Parallel workers", String(ex.workers)]);
 
   $("#exec-stats").innerHTML = items.map(([k, v]) =>
     `<div class="stat"><div class="label">${esc(k)}</div><div class="value small mono-sm" style="font-size:14px">${esc(v)}</div></div>`).join("");
   $("#exec-note").textContent =
-    "All values are measured on this machine at runtime (wall-clock perf_counter; memory via tracemalloc). " +
-    "Throughput = bases scanned ÷ alignment time.";
+    "All values are measured on this machine during the run. " +
+    "Throughput = bases scanned ÷ scan time.";
 }
 
 /* ---------------- results ---------------- */
@@ -647,6 +663,8 @@ function resetResults() {
   $("#aln-panel").style.display = "none";
   $("#export-panel").style.display = "none";
   $("#exec-panel").style.display = "none";
+  const re = $("#reports-empty");
+  if (re) re.style.display = "";
   renderWorkspaceChrome();
 }
 
@@ -655,8 +673,18 @@ function showResultsPanel() {
   if (!s) return;
   $("#results-panel").style.display = "";
   $("#export-panel").style.display = "";
+  const re = $("#reports-empty");
+  if (re) re.style.display = "none";
   renderExecPanel(s);
   renderWorkspaceChrome();
+}
+
+function renderReports() {
+  const has = !!(state.job && state.job.summary);
+  const ep = $("#export-panel");
+  const re = $("#reports-empty");
+  if (ep) ep.style.display = has ? "" : "none";
+  if (re) re.style.display = has ? "none" : "";
 }
 
 function filteredResults() {
@@ -687,7 +715,7 @@ function renderResults() {
     return;
   }
   if (s) $("#res-summary").textContent =
-    `${fmtInt(s.candidate_count)} candidates · guide ${s.guide} · ${s.processing_method} · ${fmtSec(s.elapsed_seconds)}`;
+    `${fmtInt(s.candidate_count)} candidates · guide ${s.guide} · ${modeLabel(s.processing_method)} · ${fmtSec(s.elapsed_seconds)}`;
   const filtered = filteredResults();
   $("#res-count").textContent = `${filtered.length} of ${state.resultsTotal} candidates`;
   $("#res-legend").textContent = "score = geneware-heuristic-v1 (experimental ranking, not a validated prediction)";
@@ -801,38 +829,6 @@ function renderAlignmentGrid(a) {
     row("PAM", "aln-pam", pamCells);
 }
 
-/* ---------------- system view ---------------- */
-function renderSystem() {
-  const s = state.system || {};
-  const gpu = s.gpu || {};
-  const dask = s.dask || {};
-  $("#sys-runtime").innerHTML = [
-    ["GeneWeaver", `v${s.version || "?"}`],
-    ["Python", s.python || "?"],
-    ["Platform", s.platform || "?"],
-    ["CPU threads", s.cpu_count ?? "?"],
-    ["Numba", s.numba || "not installed"],
-  ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small mono-sm" style="font-size:14px">${esc(v)}</div></div>`).join("");
-  $("#sys-backends").innerHTML = [
-    ["GPU (numba-cuda)", gpu.available
-      ? `available — ${esc(gpu.device_name || "")} · CC ${esc(gpu.compute_capability || "?")} · ${gpu.vram_total_mb ? (gpu.vram_total_mb / 1024).toFixed(1) + " GiB VRAM" : ""}`
-      : `unavailable — ${esc(gpu.reason || "no CUDA device")}`],
-    ["Dask distributed", dask.available ? "available" : "not installed"],
-    ["Aligner engine", "numba JIT with pure-Python fallback (GENEWEARE_ALIGNER_ENGINE)"],
-  ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:13px">${v}</div></div>`).join("");
-  const j = state.job;
-  const sum = j && j.summary;
-  $("#sys-last").innerHTML = sum ? `<div class="config-summary">
-    ${[["Backend", sum.processing_method || sum.backend],
-       ["Guide", sum.guide],
-       ["Candidates", fmtInt(sum.candidate_count)],
-       ["Scan time", fmtSec(sum.elapsed_seconds)],
-       ["Genome", sum.fasta_name],
-       ["Windows evaluated", fmtInt(sum.scan_stats && sum.scan_stats.windows_evaluated)],
-    ].map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("")}
-  </div>` : `<div class="stat"><div class="value small text-faint">No analysis has been run this session.</div></div>`;
-}
-
 /* ---------------- performance center ---------------- */
 function buildBenchBackendOptions() {
   const s = state.system || {};
@@ -842,17 +838,17 @@ function buildBenchBackendOptions() {
   const hint = $("#bench-backend-hint");
   if (!sel) return;
   sel.innerHTML = [
-    ["cpu", "CPU (Numba JIT)"],
-    gpu.available ? ["gpu", `GPU (CUDA) — ${gpu.device_name || "detected"}`] : null,
-    dask.available ? ["dask", "Dask parallel CPU"] : null,
-    ["auto", "Auto — resolved backend"],
+    ["auto", "Automatic — recommended"],
+    ["cpu", "CPU"],
+    gpu.available ? ["gpu", "GPU — accelerated"] : null,
+    dask.available ? ["dask", "Distributed CPU"] : null,
   ].filter(Boolean).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
   const upd = () => {
     const v = sel.value;
     hint.textContent = v === "gpu" && !gpu.available
-      ? "GPU is unavailable on this machine — the benchmark will report the real error."
+      ? "GPU acceleration is not available on this machine — the run will report the real result."
       : v === "dask" && !dask.available
-        ? "Dask is not installed — the benchmark will report the real error."
+        ? "Distributed processing is not available — the run will report the real result."
         : "Runs the identical workload; results are recorded below.";
   };
   sel.onchange = upd; upd();
@@ -870,11 +866,11 @@ function benchDetailsHtml(b) {
   const gt = det.gpu_timing;
   const parts = [];
   if (gt) {
-    parts.push(`GPU breakdown — H2D ${fmtSec(gt.h2d_seconds)}, kernel ${fmtSec(gt.kernel_seconds)}, D2H ${fmtSec(gt.d2h_seconds)}` +
-      (gt.vram_used_mb != null ? `, VRAM used ~${gt.vram_used_mb.toFixed(1)} MiB` : ""));
+    parts.push(`GPU timing — transfer ${fmtSec(gt.h2d_seconds)}, compute ${fmtSec(gt.kernel_seconds)}, copy ${fmtSec(gt.d2h_seconds)}` +
+      (gt.vram_used_mb != null ? `, memory used ~${gt.vram_used_mb.toFixed(1)} MiB` : ""));
   }
-  if (det.dask_backend) parts.push(`Dask backend: ${det.dask_backend}`);
-  if (det.memory_peak_bytes != null) parts.push(`Python peak: ${(det.memory_peak_bytes / 1048576).toFixed(1)} MiB`);
+  if (det.dask_backend) parts.push(`Distributed backend: ${det.dask_backend}`);
+  if (det.memory_peak_bytes != null) parts.push(`Memory peak: ${(det.memory_peak_bytes / 1048576).toFixed(1)} MiB`);
   return parts.length ? `<div class="hint" style="font-size:11px;margin-top:4px">${esc(parts.join(" · "))}</div>` : "";
 }
 
@@ -888,7 +884,7 @@ function renderBenchmarks() {
   tbody.innerHTML = items.slice(0, 30).map((b, i) => `
     <tr>
       <td class="num">${esc((b.recorded_at || "").replace("T", " ").slice(5, 19))}</td>
-      <td><span class="badge backend">${esc(b.backend)}</span></td>
+      <td><span class="badge backend">${esc(modeLabel(b.backend))}</span></td>
       <td>${esc(b.fasta_name || "")} <span class="text-faint">${esc(b.guide || "")}</span></td>
       <td class="num">${fmtInt(b.bases_processed)}</td>
       <td class="num">${fmtInt(b.chunks_scanned)}</td>
@@ -936,7 +932,7 @@ function renderBenchCompare() {
           </div>
           <div class="hint mt-8" style="font-size:11.5px">Candidates: CPU ${fmtInt(cpu.candidates_found)}, GPU ${fmtInt(gpu.candidates_found)}
             ${consistent === true ? "— identical result sets ✓" : consistent === false ? "— <b>result sets differ</b>" : ""}.
-            GPU row includes real transfer/kernel/copy timings (expand details above).</div>
+            GPU timing includes real data transfer, compute, and copy measurements (expand details above).</div>
         </div>`;
       if (!best) best = card;
     }
@@ -958,25 +954,23 @@ function renderPerformance() {
   const gpu = sys.gpu || {};
   const dask = sys.dask || {};
   $("#perf-cpu").innerHTML = [
-    ["Cores", sys.cpu_count ?? "?"],
-    ["Python", sys.python || "?"],
-    ["Numba", sys.numba || "not installed → pure-Python fallback"],
-    ["Engine", "IUPAC-encoded table scan, numba JIT when available"],
+    ["Processor threads", sys.cpu_count ?? "?"],
+    ["Scan engine", "Optimized genome-wide matcher"],
+    ["Last scan", state.job && state.job.summary ? fmtSec(state.job.summary.elapsed_seconds) : "—"],
   ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:13px">${esc(v)}</div></div>`).join("");
   $("#perf-gpu").innerHTML = gpu.available ? [
     ["Device", gpu.device_name || "?"],
-    ["Compute capability", gpu.compute_capability || "?"],
-    ["VRAM total", gpu.vram_total_mb ? (gpu.vram_total_mb / 1024).toFixed(1) + " GiB" : "n/a"],
-    ["VRAM free", gpu.vram_free_mb != null ? (gpu.vram_free_mb / 1024).toFixed(1) + " GiB" : "n/a"],
-    ["Backend", gpu.backend || "numba-cuda"],
+    ["Memory", gpu.vram_total_mb ? (gpu.vram_total_mb / 1024).toFixed(1) + " GiB" : "n/a"],
+    ["Memory free", gpu.vram_free_mb != null ? (gpu.vram_free_mb / 1024).toFixed(1) + " GiB" : "n/a"],
+    ["Status", "Available — used automatically in 'Automatic' mode"],
   ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:13px">${esc(v)}</div></div>`).join("")
-    : `<div class="stat"><div class="value small text-faint" style="font-size:12.5px">Unavailable — ${esc(gpu.reason || "no CUDA device")}</div>
-       <div class="hint mt-8" style="font-size:11px">GPU benchmarks are only offered when numba.cuda genuinely detects a device.</div></div>`;
+    : `<div class="stat"><div class="value small text-faint" style="font-size:12.5px">Not available on this machine</div>
+       <div class="hint mt-8" style="font-size:11px">GPU benchmarks are only offered when GPU acceleration is genuinely detected.</div></div>`;
   $("#perf-dask").innerHTML = dask.available
     ? `<div class="stat"><div class="value small" style="color:var(--ok);font-size:13px">Available</div>
-       <div class="hint mt-8" style="font-size:11.5px">Worker processes distribute independent genome chunks; results merge with the same deduplication as sequential scans.</div></div>`
-    : `<div class="stat"><div class="value small text-faint" style="font-size:12.5px">Not installed</div>
-       <div class="hint mt-8" style="font-size:11.5px">Install <code>dask</code> + <code>distributed</code> to enable distributed CPU processing.</div></div>`;
+       <div class="hint mt-8" style="font-size:11.5px">Splits the genome into independent chunks processed in parallel, then merges results identically to a sequential scan.</div></div>`
+    : `<div class="stat"><div class="value small text-faint" style="font-size:12.5px">Not available</div>
+       <div class="hint mt-8" style="font-size:11.5px">Distributed processing is not installed on this machine; CPU and GPU modes are unaffected.</div></div>`;
   renderBenchmarks();
   pollBenchJob();
 }
@@ -1007,12 +1001,12 @@ function renderBenchStatus(j) {
     wrap.style.display = "";
     const pct = j.progress_total ? j.progress_done / j.progress_total : 0;
     $("#bench-progress").style.width = Math.max(2, Math.round(pct * 100)) + "%";
-    $("#bench-status").innerHTML = `<span class="notice" style="padding:8px 12px;display:inline-block"><span class="spinner"></span> ${esc(j.message || "running")} — real backend execution.</span>`;
+    $("#bench-status").innerHTML = `<span class="notice" style="padding:8px 12px;display:inline-block"><span class="spinner"></span> ${esc(j.message || "running")} — benchmark in progress.</span>`;
   } else if (st === "done") {
     btn.disabled = false; wrap.style.display = "none";
     const b = j.summary;
     $("#bench-status").innerHTML = b
-      ? `<span class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:8px 12px;display:inline-block">✓ Benchmark recorded — ${esc(b.backend)} · ${fmtSec(b.align_seconds)} align · ${b.throughput_bases_per_sec ? fmtInt(Math.round(b.throughput_bases_per_sec)) + " bp/s" : ""}</span>`
+      ? `<span class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:8px 12px;display:inline-block">✓ Benchmark recorded — ${modeLabel(b.backend)} · ${fmtSec(b.align_seconds)} scan · ${b.throughput_bases_per_sec ? fmtInt(Math.round(b.throughput_bases_per_sec)) + " bp/s" : ""}</span>`
       : `<span class="notice" style="padding:8px 12px;display:inline-block">Benchmark complete.</span>`;
   } else if (st === "error") {
     btn.disabled = false; wrap.style.display = "none";

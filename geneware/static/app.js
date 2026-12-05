@@ -247,10 +247,20 @@ function renderGenomeBar() {
     bar.innerHTML = `<div class="stat"><div class="value small text-faint">No genome loaded</div>
       <div class="hint">Upload a FASTA file or load the bundled example to start.</div></div>`;
     $("#genome-detail").style.display = "none";
+    const dz = $("#dropzone-ws");
+    if (dz) {
+      dz.classList.remove("compact");
+      dz.querySelector(".dz-title").textContent = "Drag & drop a FASTA genome here";
+    }
     return;
   }
   const st = g.stats || {};
   nameEl.textContent = g.filename || "";
+  const dz = $("#dropzone-ws");
+  if (dz) {
+    dz.classList.toggle("compact", true);
+    dz.querySelector(".dz-title").textContent = "Genome loaded — drop a different FASTA to replace it";
+  }
   bar.innerHTML = `<div class="grid cols-4">
     <div class="stat"><div class="label">Records</div><div class="value small">${fmtInt(st.record_count)}</div></div>
     <div class="stat"><div class="label">Total bases</div><div class="value small">${fmtBases(st.total_bases)}</div></div>
@@ -380,6 +390,31 @@ function bindFileInput(inputSel, errSel) {
 }
 bindFileInput("#fasta-file");
 bindFileInput("#genome-file-input");
+
+/* Drag & drop FASTA upload — works on both dropzones and anywhere on the page. */
+function bindDropzone(zoneSel) {
+  const zone = $(zoneSel);
+  if (!zone) return;
+  ["dragenter", "dragover"].forEach((ev) =>
+    zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("drag-over"); }));
+  ["dragleave", "drop"].forEach((ev) =>
+    zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove("drag-over"); }));
+  zone.addEventListener("drop", (e) => {
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!f) return;
+    if (!/\.(fasta|fa|fna)$/i.test(f.name)) {
+      genomeErrEl().innerHTML = `<div class="error-box">Unsupported file type — expected .fasta, .fa, or .fna.</div>`;
+      return;
+    }
+    uploadFasta(f);
+  });
+}
+bindDropzone("#dropzone-ws");
+bindDropzone("#dropzone-gv");
+/* Keep drops outside a zone from navigating the browser away. */
+["dragover", "drop"].forEach((ev) =>
+  window.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest(".dropzone")) e.preventDefault(); }));
+
 $("#genome-example").onclick = loadExampleGenome;
 $("#genome-example2").onclick = loadExampleGenome;
 $("#genome-clear").onclick = clearGenome;

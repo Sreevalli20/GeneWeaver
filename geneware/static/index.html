@@ -17,11 +17,11 @@
       <div class="brand-sub">CRISPR Guide Analyzer</div>
     </div>
     <nav id="nav">
-      <button class="nav-item active" data-view="dashboard"><span class="ico">⌂</span>Home</button>
-      <button class="nav-item" data-view="genome"><span class="ico">🧬</span>Genome Workspace</button>
-      <button class="nav-item" data-view="workspace"><span class="ico">◎</span>Guide Configuration<span class="badge" id="nav-job-badge" style="display:none"></span></button>
-      <button class="nav-item" data-view="performance"><span class="ico">⚡</span>Performance</button>
-      <button class="nav-item" data-view="reports"><span class="ico">⬇</span>Research Reports</button>
+      <button class="nav-item active" data-view="dashboard"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Home</span></button>
+      <button class="nav-item" data-view="genome"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2c-2.2 4-2.2 6.5 0 8.5s2.2 4.5 0 8.5"/><path d="M16 2c2.2 4 2.2 6.5 0 8.5s-2.2 4.5 0 8.5"/><path d="M9.6 7.5h4.8M9.6 12h4.8M9.6 16.5h4.8"/></svg><span>Genome Workspace</span></button>
+      <button class="nav-item" data-view="workspace"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Guide Configuration</span><span class="badge" id="nav-job-badge" style="display:none"></span></button>
+      <button class="nav-item" data-view="performance"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><span>Performance</span></button>
+      <button class="nav-item" data-view="reports"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.5-4.5M12 14 7.5 9.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span>Research Reports</span></button>
     </nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
@@ -33,6 +33,25 @@
       <div class="view-head">
         <h1>GeneWeaver <span class="accent">Home</span></h1>
         <p>CRISPR guide design and off-target screening. Load a genome, configure a guide, and GeneWeaver scans every position on both strands, ranks candidate sites, and produces exportable research reports.</p>
+      </div>
+
+      <div class="hero">
+        <div class="hero-text">
+          <div class="hero-title">Find off-target sites for your CRISPR guide</div>
+          <div class="hero-sub">Upload a genome, enter a guide RNA, and get ranked candidate sites with per-base alignments and exportable reports.</div>
+        </div>
+        <button class="btn primary hero-cta" onclick="go('workspace')">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9V3z"/></svg>
+          Start New Analysis
+        </button>
+      </div>
+
+      <div class="steps">
+        <div class="step"><span class="step-n">1</span><div><b>Load genome</b><span>Upload a FASTA file or use the bundled example.</span></div></div>
+        <div class="step-arrow">→</div>
+        <div class="step"><span class="step-n">2</span><div><b>Configure guide</b><span>Set spacer, PAM, strand and mismatch tolerance.</span></div></div>
+        <div class="step-arrow">→</div>
+        <div class="step"><span class="step-n">3</span><div><b>Review results</b><span>Ranked candidates, alignments and downloadable reports.</span></div></div>
       </div>
 
       <div class="grid cols-3">
@@ -82,14 +101,21 @@
       <!-- 1 · Genome -->
       <div class="panel">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">Genome workspace <span class="right" id="ws-genome-name"></span></h3>
+          <h3 style="margin-bottom:0"><span class="step-tag">1</span> Genome workspace <span class="right" id="ws-genome-name"></span></h3>
           <div class="btn-row">
-            <label class="btn sm" style="cursor:pointer">Upload FASTA<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
-            <button class="btn sm" id="genome-example">Example</button>
             <button class="btn sm ghost" id="genome-clear" style="display:none">Replace</button>
           </div>
         </div>
         <div id="genome-error" class="mt-16"></div>
+        <div class="dropzone" id="dropzone-ws">
+          <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0 4 4m-4-4-4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          <div class="dz-title">Drag &amp; drop a FASTA genome here</div>
+          <div class="dz-sub">.fasta / .fa / .fna · up to 512 MB · or</div>
+          <div class="btn-row" style="justify-content:center">
+            <label class="btn sm" style="cursor:pointer">Browse files<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
+            <button class="btn sm ghost" id="genome-example">Load example genome</button>
+          </div>
+        </div>
         <div id="genome-bar" class="mt-16"></div>
         <div id="genome-detail" class="mt-16" style="display:none">
           <div class="flex-between">
@@ -102,7 +128,7 @@
 
       <!-- 2 · Guide configuration -->
       <div class="panel mt-16">
-        <h3>Guide configuration</h3>
+        <h3><span class="step-tag">2</span> Guide configuration</h3>
         <div class="grid cols-2">
           <div>
             <div class="field">
@@ -150,7 +176,7 @@
         </div>
 
         <!-- 3 · Start analysis + live progress -->
-        <h3 class="mt-16" style="margin-bottom:10px">Start analysis</h3>
+        <h3 class="mt-16" style="margin-bottom:10px"><span class="step-tag">3</span> Run analysis</h3>
         <div class="run-bar">
           <button class="btn primary" id="run-analysis" style="padding:12px 30px;font-size:15px">
             ▶ Start Analysis
@@ -171,7 +197,7 @@
       <!-- 4 · Off-target results -->
       <div class="panel mt-16" id="results-panel" style="display:none">
         <div class="flex-between">
-          <h3 style="margin-bottom:0">Off-target results <span class="right" id="res-summary"></span></h3>
+          <h3 style="margin-bottom:0"><span class="step-tag">4</span> Off-target results <span class="right" id="res-summary"></span></h3>
         </div>
         <div class="toolbar mt-16">
           <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
@@ -248,9 +274,16 @@
         <div class="flex-between">
           <h3 style="margin-bottom:0">Load genome <span class="right" id="genome-file"></span></h3>
           <div class="btn-row">
-            <label class="btn sm" style="cursor:pointer">Upload FASTA<input type="file" id="genome-file-input" accept=".fasta,.fa,.fna" style="display:none"></label>
-            <button class="btn sm" id="genome-example2">Load example</button>
             <button class="btn sm ghost" id="genome-clear2">Clear</button>
+          </div>
+        </div>
+        <div class="dropzone mt-16" id="dropzone-gv">
+          <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0 4 4m-4-4-4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          <div class="dz-title">Drag &amp; drop a FASTA genome here</div>
+          <div class="dz-sub">.fasta / .fa / .fna · up to 512 MB · or</div>
+          <div class="btn-row" style="justify-content:center">
+            <label class="btn sm" style="cursor:pointer">Browse files<input type="file" id="genome-file-input" accept=".fasta,.fa,.fna" style="display:none"></label>
+            <button class="btn sm ghost" id="genome-example2">Load example</button>
           </div>
         </div>
         <div class="grid cols-4 mt-16" id="genome-stats"></div>

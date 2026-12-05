@@ -286,7 +286,8 @@ Five views cover the full research workflow:
    action, and the session's analysis history.
 2. **Analysis workspace** — the single-screen workflow:
    **Load Genome → Configure Guide → Analyze → Inspect Results → Export
-   Report**. Upload `.fasta`/`.fa`/`.fna`, load the bundled example, or
+   Report**. Drag-and-drop `.fasta`/`.fa`/`.fna` onto either genome
+   panel, use the browse button, load the bundled example, or
    upload `data/bench_20mb.fasta` (20 Mbp, 3 records, 90 planted hits)
    for a realistic run; live record count, total bases, GC% and
    ambiguity stats plus a per-record sequence preview. Guide spacer

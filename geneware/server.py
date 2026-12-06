@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -51,6 +51,41 @@ ALLOWED_SUFFIXES = {".fasta", ".fa", ".fna"}
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB
 
 app = FastAPI(title="GeneWeaver", version=__version__)
+
+
+@app.middleware("http")
+async def frontend_revalidation_headers(request, call_next):
+    """Keep the SPA fresh across restarts and redesigns.
+
+    StaticFiles still provides ETag/Last-Modified validators, but an
+    explicit revalidation policy prevents browsers from serving a stale
+    index or asset bundle after the application files change.
+    """
+    response = await call_next(request)
+    if request.url.path in {"/", "/index.html", "/styles.css", "/app.js"}:
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
+def _frontend_version() -> str:
+    """Content hash used to bust cached SPA assets after frontend edits."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for name in ("index.html", "styles.css", "app.js"):
+        digest.update((STATIC_DIR / name).read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _index_html() -> str:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    version = _frontend_version()
+    return html.replace(
+        'href="styles.css"', f'href="styles.css?v={version}"'
+    ).replace(
+        'src="app.js"', f'src="app.js?v={version}"'
+    )
+
 
 _state: dict[str, Any] = {
     "fasta_path": None,
@@ -213,6 +248,7 @@ def system_info() -> dict[str, Any]:
 
     info: dict[str, Any] = {
         "version": __version__,
+        "frontend_version": _frontend_version(),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "cpu_count": os.cpu_count(),
@@ -593,6 +629,15 @@ def download_report(fmt: str, inline: bool = False) -> FileResponse:
         media_type=media_type,
         filename=path.name,
         content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+# SPA entry point — explicit routes take precedence over the static mount.
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def serve_index() -> HTMLResponse:
+    return HTMLResponse(
+        _index_html(), headers={"Cache-Control": "no-cache, must-revalidate"}
     )
 
 

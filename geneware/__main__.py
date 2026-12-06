@@ -11,6 +11,8 @@ the launcher stops with a clear message instead of silently attaching
 to a stale process; pass ``--port <N>`` to use another port.
 """
 
+import hashlib
+import json
 import socket
 import subprocess
 import sys
@@ -21,9 +23,21 @@ import webbrowser
 from pathlib import Path
 
 _WEBAPP = Path(__file__).resolve().parent / "webapp.py"
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 _CLI_COMMANDS = {"parse", "scan", "bench", "analyze", "report",
                  "gpu-status", "--help", "-h"}
 _DEFAULT_PORT = 8501
+
+
+def _frontend_version() -> str:
+    """Content hash for cache-busting the launched SPA URL."""
+    digest = hashlib.sha256()
+    for name in ("index.html", "styles.css", "app.js"):
+        try:
+            digest.update((_STATIC_DIR / name).read_bytes())
+        except OSError:
+            pass
+    return digest.hexdigest()[:16]
 
 
 def _port_in_use(port: int) -> bool:
@@ -44,6 +58,19 @@ def _is_http_app(port: int) -> bool:
         except Exception:
             continue
     return False
+
+
+def _remote_frontend_version(port: int) -> str | None:
+    """Frontend content hash reported by an existing GeneWeaver server."""
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/system", timeout=2
+        ) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read()).get("frontend_version")
+    except Exception:
+        return None
 
 
 def _open_browser_when_ready(url: str, port: int,
@@ -73,16 +100,33 @@ def _open_browser_when_ready(url: str, port: int,
 
 def _launch_server(port: int) -> int:
     url = f"http://localhost:{port}"
+    local_version = _frontend_version()
+    browser_url = f"{url}/?v={local_version}"
     if _port_in_use(port):
-        if _is_http_app(port):
+        remote_version = _remote_frontend_version(port)
+        if remote_version == local_version:
             print(
-                f"Port {port} is already serving an app at {url}.\n"
-                "Opening it in your browser. To start a fresh GeneWeaver "
-                "instance instead, stop the existing process first, or "
-                f"use: python -m geneware --port {port + 1}",
+                f"Port {port} is already serving the current GeneWeaver "
+                f"app at {url}.\nOpening it in your browser.",
                 file=sys.stderr,
             )
-            webbrowser.open(url)
+            webbrowser.open(browser_url)
+        elif remote_version is not None:
+            print(
+                f"Port {port} is already serving a different GeneWeaver "
+                f"frontend (running {remote_version}, local {local_version}).\n"
+                "Stop that process first so the corrected interface is used, "
+                f"or start another instance: python -m geneware --port {port + 1}",
+                file=sys.stderr,
+            )
+        elif _is_http_app(port):
+            print(
+                f"Port {port} is already serving an app without matching "
+                "GeneWeaver frontend metadata—likely a stale or unrelated "
+                "process.\nStop it first so the corrected interface is used, "
+                f"or start another instance: python -m geneware --port {port + 1}",
+                file=sys.stderr,
+            )
         else:
             print(
                 f"Port {port} is already in use by another process, so "
@@ -100,7 +144,7 @@ def _launch_server(port: int) -> int:
     print("The app will open in your browser automatically. "
           "Press Ctrl+C to stop.", flush=True)
     threading.Thread(
-        target=_open_browser_when_ready, args=(url, port), daemon=True
+        target=_open_browser_when_ready, args=(browser_url, port), daemon=True
     ).start()
     config = uvicorn.Config(
         app, host="127.0.0.1", port=port, log_level="warning"

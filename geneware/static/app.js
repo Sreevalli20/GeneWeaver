@@ -63,6 +63,7 @@ function go(view) {
   $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   if (view === "dashboard") renderDashboard();
   if (view === "genome") { renderGenome(); initSequenceViewer(); renderSequenceViewer(); }
+  if (view === "results") renderResults();
   if (view === "performance") renderPerformance();
   if (view === "reports") renderReports();
   $("#main").scrollTop = 0;
@@ -105,6 +106,8 @@ function startPolling() {
         renderResults();
         await refreshHistory();
         renderDashboard();
+        renderReports();
+        go("results");
       }
     }
   }, 700);
@@ -117,7 +120,8 @@ function renderSidebarFoot() {
   const chips = [
     `GeneWeaver v${s.version || "?"}`,
     g.loaded ? "Genome loaded" : "No genome loaded",
-  ];
+    s.cpu_count ? `${s.cpu_count} CPU threads` : null,
+  ].filter(Boolean);
   $("#sidebar-foot").innerHTML = chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("");
   const hint = $("#backend-hint");
   const gpu = s.gpu || {};
@@ -155,40 +159,78 @@ function renderDashboard() {
   const j = state.job || {};
   const s = j.summary;
 
-  // Genome card
+  // Genome card — composition bar + record overview
   if (!g.loaded) {
     $("#dash-genome").innerHTML = `
-      <div class="stat"><div class="value small text-faint">No genome loaded</div>
-      <div class="hint" style="margin-top:6px">Upload a FASTA file or load the bundled example to begin.</div></div>
-      <div class="btn-row mt-16">
-        <button class="btn sm" onclick="go('genome')">Open Genome Explorer</button>
+      <div class="analysis-card" style="text-align:center;padding:34px 20px">
+        <div style="font-family:var(--display);font-size:16px;font-weight:600;color:var(--ink-dim);margin-bottom:6px">No genome loaded</div>
+        <div class="hint" style="margin-bottom:16px">Upload a FASTA file or load the bundled example to begin.</div>
+        <div class="btn-row" style="justify-content:center">
+          <button class="btn sm" onclick="go('genome')">Open Genome Workspace</button>
+          <button class="btn sm primary" onclick="go('workspace')">Use example genome</button>
+        </div>
       </div>`;
   } else {
     const st = g.stats || {};
+    const b = st.base_counts || {};
+    const total = st.total_bases || 1;
+    const order = ["A", "C", "G", "T"];
+    const others = Object.keys(b).filter((k) => !order.includes(k))
+      .reduce((a, k) => a + (b[k] || 0), 0);
+    const segs = [
+      ...order.map((k) => ({ k, n: b[k] || 0 })),
+      { k: "other", n: others },
+    ].filter((s) => s.n > 0);
+    const bar = segs.map((s) => {
+      const pct = (s.n / total) * 100;
+      const cls = s.k === "other" ? "b-N" : "b-" + s.k;
+      const label = s.k === "other" ? "other" : s.k;
+      return `<div class="basebar-i ${cls}" style="width:${pct.toFixed(2)}%" title="${label}: ${pct.toFixed(1)}%"></div>`;
+    }).join("");
+    const legend = segs.map((s) => {
+      const pct = (s.n / total) * 100;
+      const cls = s.k === "other" ? "b-N" : "b-" + s.k;
+      const label = s.k === "other" ? "ambiguous" : s.k;
+      return `<span class="lg"><span class="sw ${cls}" style="background:currentColor"></span>${label} ${pct.toFixed(1)}%</span>`;
+    }).join("");
+    const recs = (g.records || []).slice(0, 5);
+    const maxLen = Math.max(...recs.map((r) => r.length), 1);
     $("#dash-genome").innerHTML = `
-      <div class="stat"><div class="label">Loaded file</div><div class="value small mono-sm" style="font-size:13px">${esc(g.filename || "")}</div></div>
-      <div class="grid cols-2 mt-16">
-        <div class="stat"><div class="label">Sequences</div><div class="value small">${fmtInt(st.record_count)}</div></div>
-        <div class="stat"><div class="label">Total bases</div><div class="value small">${fmtBases(st.total_bases)}</div></div>
-        <div class="stat"><div class="label">GC content</div><div class="value small">${(st.gc_percent ?? 0).toFixed(1)} %</div></div>
-        <div class="stat"><div class="label">Ambiguous bases</div><div class="value small">${fmtInt(st.ambiguous_count)}</div></div>
-      </div>`;
+      <div class="dg-head">
+        <span class="dg-file">${esc(g.filename || "")}</span>
+        <span class="dg-meta">${fmtInt(st.record_count)} records · ${fmtBases(st.total_bases)} · GC ${(st.gc_percent ?? 0).toFixed(1)}%</span>
+      </div>
+      <div class="basebar">${bar}</div>
+      <div class="basebar-legend">${legend}</div>
+      ${recs.length ? `<div class="reclist">${recs.map((r) => `
+        <div class="rec-row">
+          <span class="rid">${esc(r.id)}</span>
+          <span class="rlen">${fmtInt(r.length)} bp</span>
+          <span class="rgc">${(r.gc_percent ?? 0).toFixed(1)}% GC</span>
+          <span class="rec-track"><i style="width:${(r.length / maxLen * 100).toFixed(1)}%"></i></span>
+        </div>`).join("")}</div>` : ""}`;
   }
 
   // Last analysis card
   if (s) {
     $("#dash-last").innerHTML = `
-      <div class="stat"><div class="label">Status</div><div class="value small" style="color:var(--ok)">Complete</div></div>
-      <div class="config-summary mt-16">
-        ${[["Processing", modeLabel(s.processing_method || s.backend)],
-           ["Guide", s.guide],
-           ["Candidates", fmtInt(s.candidate_count)],
-           ["Scan time", fmtSec(s.elapsed_seconds)],
-           ["Genome", s.fasta_name],
-        ].map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("")}
+      <div class="analysis-card">
+        <span class="ac-status">Complete</span>
+        <div class="ac-guide">${esc(s.guide || "")}</div>
+        <div class="ac-sub">${esc(s.fasta_name || "")} · ${modeLabel(s.processing_method || s.backend)}</div>
+        <div class="config-summary">
+          ${[["Candidates", fmtInt(s.candidate_count)],
+             ["Scan time", fmtSec(s.elapsed_seconds)],
+             ["PAM", (s.pam_patterns || []).join(", ") || "—"],
+             ["Strands", (s.strands || []).join(" + ") || "—"],
+          ].map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("")}
+        </div>
+        <div class="btn-row mt-16">
+          <button class="btn sm primary" onclick="go('results')">View results →</button>
+        </div>
       </div>`;
   } else {
-    $("#dash-last").innerHTML = `<div class="stat"><div class="value small text-faint">No analysis has been run this session.</div></div>`;
+    $("#dash-last").innerHTML = `<div class="analysis-card"><div class="value small text-faint" style="font-size:13px">No analysis has been run this session.</div></div>`;
   }
 
   // Processing capabilities
@@ -424,6 +466,8 @@ $("#genome-clear2").onclick = clearGenome;
 function initSequenceViewer() {
   const g = state.genome || {};
   const recs = g.records || [];
+  const wsel = $("#gv-window");
+  if (wsel) wsel.value = String(state.gv.window);
   $("#gv-rec").innerHTML = recs
     .map((r, i) => `<option value="${i}">${esc(r.id)} — ${fmtInt(r.length)} bp</option>`).join("");
   if (recs.length) {
@@ -470,6 +514,20 @@ $("#gv-rec").addEventListener("change", (e) => {
   const r = recs[+e.target.value];
   if (r) { state.gv.record = r.id; state.gv.start = 0; renderSequenceViewer(); }
 });
+$("#gv-window").addEventListener("change", (e) => {
+  state.gv.window = Math.max(100, Math.min(10000, +e.target.value || 2000));
+  renderSequenceViewer();
+});
+async function gvJump() {
+  const v = parseInt($("#gv-jump").value, 10);
+  if (isNaN(v) || v < 0) return;
+  const g = state.genome || {};
+  const rec = (g.records || []).find((r) => r.id === state.gv.record);
+  if (rec) state.gv.start = Math.min(v, Math.max(0, rec.length - 1));
+  await renderSequenceViewer();
+}
+$("#gv-jump-btn").onclick = gvJump;
+$("#gv-jump").addEventListener("keydown", (e) => { if (e.key === "Enter") gvJump(); });
 $("#gv-prev").onclick = () => { state.gv.start = Math.max(0, state.gv.start - state.gv.window); renderSequenceViewer(); };
 $("#gv-next").onclick = async () => {
   // step forward by the actual window returned (may be < requested at edges)
@@ -601,7 +659,12 @@ function renderRunStatus() {
   }
   if (st === "running") {
     const pct = j.progress_total ? j.progress_done / j.progress_total : 0;
-    statusEl.innerHTML = `<div class="notice" style="padding:10px 14px"><span class="spinner"></span> <b>${esc(j.message || "running")}</b> — scanning the genome.</div>`;
+    const gg = state.genome || {};
+    const gst = gg.stats || {};
+    const scanInfo = gg.loaded
+      ? ` — ${esc(gg.filename || "genome")} · ${fmtBases(gst.total_bases)} · both strands`
+      : "";
+    statusEl.innerHTML = `<div class="notice" style="padding:12px 16px"><span class="spinner"></span> <b>${esc(j.message || "running")}</b>${scanInfo}</div>`;
     progWrap.style.display = "";
     meta.style.display = "flex";
     $("#run-progress").style.width = Math.max(2, Math.round(pct * 100)) + "%";
@@ -617,7 +680,7 @@ function renderRunStatus() {
     return;
   }
   if (st === "cancelled") {
-    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(251,191,36,.4);color:#fcd34d;padding:10px 14px">■ Analysis cancelled — partial results were discarded.</div>`;
+    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(217,119,6,.45);color:var(--warn);padding:10px 14px">■ Analysis cancelled — partial results were discarded.</div>`;
     progWrap.style.display = "none"; meta.style.display = "none";
     $("#run-error").innerHTML = "";
     return;
@@ -629,7 +692,7 @@ function renderRunStatus() {
   $("#run-chunks").textContent = "complete";
   const s = j.summary;
   if (s) {
-    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:10px 14px">✓ Analysis complete — ${fmtInt(s.candidate_count)} candidates found in ${fmtSec(s.elapsed_seconds)} (${modeLabel(s.processing_method)}).</div>`;
+    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(21,128,61,.4);color:var(--ok);padding:10px 14px;font-weight:600">✓ Analysis complete — ${fmtInt(s.candidate_count)} candidates found in ${fmtSec(s.elapsed_seconds)} (${modeLabel(s.processing_method)}).</div>`;
     $("#run-elapsed").textContent = fmtSec(s.total_seconds != null ? s.total_seconds : s.elapsed_seconds);
     renderExecPanel(s);
   } else {
@@ -696,8 +759,12 @@ function resetResults() {
   $("#res-table").innerHTML = "";
   $("#results-panel").style.display = "none";
   $("#aln-panel").style.display = "none";
-  $("#export-panel").style.display = "none";
   $("#exec-panel").style.display = "none";
+  $("#export-panel").style.display = "none";
+  const rv = $("#rv-empty");
+  if (rv) rv.style.display = "";
+  const rb = $("#rv-banner");
+  if (rb) rb.style.display = "none";
   const re = $("#reports-empty");
   if (re) re.style.display = "";
   renderWorkspaceChrome();
@@ -706,8 +773,21 @@ function resetResults() {
 function showResultsPanel() {
   const s = state.job && state.job.summary;
   if (!s) return;
+  const rb = $("#rv-banner");
+  if (rb) {
+    rb.style.display = "";
+    rb.innerHTML = `
+      <span class="db-check">✓</span>
+      <div class="db-text">
+        <b>Analysis complete</b>
+        <span>${fmtInt(s.candidate_count)} candidate${s.candidate_count === 1 ? "" : "s"} ranked · guide <code>${esc(s.guide || "")}</code> · ${esc(modeLabel(s.processing_method || s.backend))} · ${fmtSec(s.elapsed_seconds)} · ${esc(s.fasta_name || "")}</span>
+      </div>
+      <button class="btn sm" onclick="go('reports')">Export report →</button>`;
+  }
   $("#results-panel").style.display = "";
   $("#export-panel").style.display = "";
+  const rv = $("#rv-empty");
+  if (rv) rv.style.display = "none";
   const re = $("#reports-empty");
   if (re) re.style.display = "none";
   renderExecPanel(s);
@@ -1041,7 +1121,7 @@ function renderBenchStatus(j) {
     btn.disabled = false; wrap.style.display = "none";
     const b = j.summary;
     $("#bench-status").innerHTML = b
-      ? `<span class="notice" style="border-color:rgba(52,211,153,.4);color:#6ee7b7;padding:8px 12px;display:inline-block">✓ Benchmark recorded — ${modeLabel(b.backend)} · ${fmtSec(b.align_seconds)} scan · ${b.throughput_bases_per_sec ? fmtInt(Math.round(b.throughput_bases_per_sec)) + " bp/s" : ""}</span>`
+      ? `<span class="notice" style="border-color:rgba(21,128,61,.4);color:var(--ok);padding:8px 12px;display:inline-block;font-weight:600">✓ Benchmark recorded — ${modeLabel(b.backend)} · ${fmtSec(b.align_seconds)} scan · ${b.throughput_bases_per_sec ? fmtInt(Math.round(b.throughput_bases_per_sec)) + " bp/s" : ""}</span>`
       : `<span class="notice" style="padding:8px 12px;display:inline-block">Benchmark complete.</span>`;
   } else if (st === "error") {
     btn.disabled = false; wrap.style.display = "none";

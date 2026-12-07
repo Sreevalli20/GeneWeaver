@@ -3,85 +3,113 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GeneWeaver — CRISPR Guide Analyzer</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f766e'/%3E%3Ctext x='16' y='22' font-size='17' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EG%3C/text%3E%3C/svg%3E">
+<title>GeneWeaver — CRISPR Off-Target Workbench</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e7c66'/%3E%3Cpath d='M9 7c4 5 4 13 0 18M23 7c-4 5-4 13 0 18M11.5 10h9M11.5 16h9M11.5 22h9' stroke='white' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div id="app">
   <aside id="sidebar">
     <div class="brand">
-      <div class="brand-name">GeneWeaver</div>
-      <div class="brand-sub">CRISPR Guide Analyzer</div>
+      <div class="brand-mark">
+        <svg viewBox="0 0 32 32" width="34" height="34" fill="none">
+          <rect width="32" height="32" rx="8" fill="#0e7c66"/>
+          <path d="M9.5 6.5c4.2 5.2 4.2 13.8 0 19M22.5 6.5c-4.2 5.2-4.2 13.8 0 19" stroke="#eafff8" stroke-width="1.7" stroke-linecap="round"/>
+          <path d="M12 10.5h8M12 16h8M12 21.5h8" stroke="#9fe8d4" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">GeneWeaver</div>
+        <div class="brand-sub">CRISPR Off-Target Workbench</div>
+      </div>
     </div>
     <nav id="nav">
+      <div class="nav-label">Overview</div>
       <button class="nav-item active" data-view="dashboard"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Home</span></button>
       <button class="nav-item" data-view="genome"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2c-2.2 4-2.2 6.5 0 8.5s2.2 4.5 0 8.5"/><path d="M16 2c2.2 4 2.2 6.5 0 8.5s-2.2 4.5 0 8.5"/><path d="M9.6 7.5h4.8M9.6 12h4.8M9.6 16.5h4.8"/></svg><span>Genome Workspace</span></button>
-      <button class="nav-item" data-view="workspace"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Guide Configuration</span><span class="badge" id="nav-job-badge" style="display:none"></span></button>
-      <button class="nav-item" data-view="performance"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><span>Performance</span></button>
+      <div class="nav-label">Analysis</div>
+      <button class="nav-item" data-view="workspace"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Guide Designer</span><span class="badge" id="nav-job-badge" style="display:none"></span></button>
+      <button class="nav-item" data-view="results"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2.4"/></svg><span>Results &amp; Alignment</span></button>
+      <div class="nav-label">Output</div>
       <button class="nav-item" data-view="reports"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.5-4.5M12 14 7.5 9.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span>Research Reports</span></button>
+      <button class="nav-item" data-view="performance"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><span>Performance</span></button>
     </nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
 
   <main id="main">
 
-    <!-- ============ DASHBOARD ============ -->
+    <!-- ============ HOME ============ -->
     <section class="view active" id="view-dashboard">
-      <div class="view-head">
-        <h1>GeneWeaver <span class="accent">Home</span></h1>
-        <p>CRISPR guide design and off-target screening. Load a genome, configure a guide, and GeneWeaver scans every position on both strands, ranks candidate sites, and produces exportable research reports.</p>
-      </div>
-
       <div class="hero">
         <div class="hero-text">
-          <div class="hero-title">Find off-target sites for your CRISPR guide</div>
-          <div class="hero-sub">Upload a genome, enter a guide RNA, and get ranked candidate sites with per-base alignments and exportable reports.</div>
+          <div class="hero-eyebrow">CRISPR OFF-TARGET SCREENING</div>
+          <div class="hero-title">Design a guide. Screen a genome. Rank every candidate site.</div>
+          <div class="hero-sub">GeneWeaver scans every position of a loaded genome on both strands, scores protospacer matches against your guide and PAM, and produces publication-ready reports with per-base alignments.</div>
+          <div class="hero-actions">
+            <button class="btn primary hero-cta" onclick="go('workspace')">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9V3z"/></svg>
+              Start New Analysis
+            </button>
+            <button class="btn ghost" onclick="go('genome')">Open Genome Workspace</button>
+          </div>
         </div>
-        <button class="btn primary hero-cta" onclick="go('workspace')">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9V3z"/></svg>
-          Start New Analysis
-        </button>
+        <div class="hero-art" aria-hidden="true">
+          <svg viewBox="0 0 320 190" fill="none">
+            <path d="M60 10c70 30 70 140 0 170" stroke="#0e7c66" stroke-width="3" stroke-linecap="round" opacity=".85"/>
+            <path d="M260 10c-70 30-70 140 0 170" stroke="#3a6fd8" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+            <g stroke="#c8d4cf" stroke-width="2">
+              <path d="M96 32h34M92 62h42M90 92h46M92 122h42M96 152h34"/>
+            </g>
+            <g font-family="JetBrains Mono, monospace" font-size="13" font-weight="700" text-anchor="middle">
+              <text x="78" y="36" fill="#15803d">A</text><text x="78" y="66" fill="#2563eb">C</text><text x="78" y="96" fill="#d97706">G</text><text x="78" y="126" fill="#dc2626">T</text><text x="78" y="156" fill="#15803d">A</text>
+              <text x="242" y="36" fill="#dc2626">T</text><text x="242" y="66" fill="#d97706">G</text><text x="242" y="96" fill="#2563eb">C</text><text x="242" y="126" fill="#15803d">A</text><text x="242" y="156" fill="#dc2626">T</text>
+            </g>
+          </svg>
+        </div>
       </div>
 
       <div class="steps">
         <div class="step"><span class="step-n">1</span><div><b>Load genome</b><span>Upload a FASTA file or use the bundled example.</span></div></div>
-        <div class="step-arrow">→</div>
+        <div class="step-arrow"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></div>
         <div class="step"><span class="step-n">2</span><div><b>Configure guide</b><span>Set spacer, PAM, strand and mismatch tolerance.</span></div></div>
-        <div class="step-arrow">→</div>
+        <div class="step-arrow"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></div>
         <div class="step"><span class="step-n">3</span><div><b>Review results</b><span>Ranked candidates, alignments and downloadable reports.</span></div></div>
       </div>
 
-      <div class="grid cols-3">
-        <div class="panel">
-          <h3>Genome workspace</h3>
+      <div class="dash-grid">
+        <div class="panel span-8">
+          <div class="panel-head">
+            <h3>Genome workspace</h3>
+            <button class="btn sm ghost" onclick="go('genome')">Open browser →</button>
+          </div>
           <div id="dash-genome"></div>
         </div>
-        <div class="panel">
+        <div class="panel span-4">
           <h3>Last analysis</h3>
           <div id="dash-last"></div>
         </div>
-        <div class="panel">
+        <div class="panel span-4">
           <h3>Processing capabilities</h3>
           <div id="dash-backends"></div>
         </div>
-      </div>
-
-      <div class="panel mt-16">
-        <div class="flex-between">
-          <h3 style="margin-bottom:0">Recent analyses</h3>
-          <button class="btn primary" onclick="go('workspace')">Start an analysis →</button>
-        </div>
-        <div class="tbl-wrap mt-16">
-          <table class="tbl"><thead><tr>
-            <th>Finished (UTC)</th><th>Processing</th><th>Guide</th><th>Candidates</th><th>Scan time</th><th>Genome</th>
-          </tr></thead><tbody id="dash-history"></tbody></table>
-        </div>
-        <div id="dash-history-empty" class="empty-state mt-16" style="display:none;padding:24px">
-          <div class="big">No analyses yet</div>
-          <div>Load a genome and run your first scan from Guide Configuration.</div>
+        <div class="panel span-8">
+          <div class="panel-head">
+            <h3>Recent analyses</h3>
+            <button class="btn sm primary" onclick="go('workspace')">New analysis</button>
+          </div>
+          <div class="tbl-wrap mt-16">
+            <table class="tbl"><thead><tr>
+              <th>Finished (UTC)</th><th>Processing</th><th>Guide</th><th>Candidates</th><th>Scan time</th><th>Genome</th>
+            </tr></thead><tbody id="dash-history"></tbody></table>
+          </div>
+          <div id="dash-history-empty" class="empty-state mt-16" style="display:none;padding:24px">
+            <div class="big">No analyses yet</div>
+            <div>Load a genome and run your first scan from Guide Designer.</div>
+          </div>
         </div>
       </div>
 
@@ -91,184 +119,11 @@
       </div>
     </section>
 
-    <!-- ============ WORKSPACE (single analysis workflow) ============ -->
-    <section class="view" id="view-workspace">
-      <div class="view-head">
-        <h1>Guide <span class="accent">Configuration</span></h1>
-        <p>Configure the guide, PAM, and search scope, then start the analysis. Progress, off-target results, and the DNA alignment viewer appear below as the run completes.</p>
-      </div>
-
-      <!-- 1 · Genome -->
-      <div class="panel">
-        <div class="flex-between">
-          <h3 style="margin-bottom:0"><span class="step-tag">1</span> Genome workspace <span class="right" id="ws-genome-name"></span></h3>
-          <div class="btn-row">
-            <button class="btn sm ghost" id="genome-clear" style="display:none">Replace</button>
-          </div>
-        </div>
-        <div id="genome-error" class="mt-16"></div>
-        <div class="dropzone" id="dropzone-ws">
-          <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0 4 4m-4-4-4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-          <div class="dz-title">Drag &amp; drop a FASTA genome here</div>
-          <div class="dz-sub">.fasta / .fa / .fna · up to 512 MB · or</div>
-          <div class="btn-row" style="justify-content:center">
-            <label class="btn sm" style="cursor:pointer">Browse files<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
-            <button class="btn sm ghost" id="genome-example">Load example genome</button>
-          </div>
-        </div>
-        <div id="genome-bar" class="mt-16"></div>
-        <div id="genome-detail" class="mt-16" style="display:none">
-          <div class="flex-between">
-            <select id="rec-select" style="max-width:340px"></select>
-            <span class="text-faint mono-sm" id="rec-meta"></span>
-          </div>
-          <div class="seq-block mt-8" id="rec-preview"></div>
-        </div>
-      </div>
-
-      <!-- 2 · Guide configuration -->
-      <div class="panel mt-16">
-        <h3><span class="step-tag">2</span> Guide configuration</h3>
-        <div class="grid cols-2">
-          <div>
-            <div class="field">
-              <label for="guide-input">Guide spacer (5′→3′, IUPAC DNA, 10–30 nt)</label>
-              <textarea id="guide-input" rows="2" class="mono" spellcheck="false">CCCGGGGNNNNAAAACCCC</textarea>
-              <div class="hint" id="guide-hint"></div>
-              <div class="seq-block mt-8" id="guide-preview" style="display:none"></div>
-            </div>
-            <div class="field">
-              <label for="pam-input">PAM pattern(s) — IUPAC, comma-separated</label>
-              <input type="text" id="pam-input" class="mono" value="NGG">
-              <div class="hint">Required motif next to the protospacer on the candidate strand. N = any base.</div>
-            </div>
-          </div>
-          <div>
-            <div class="field">
-              <label>Strand</label>
-              <div class="btn-row">
-                <label class="check-row"><input type="checkbox" id="strand-plus" checked> Forward (+)</label>
-                <label class="check-row"><input type="checkbox" id="strand-minus" checked> Reverse (−)</label>
-              </div>
-            </div>
-            <div class="field">
-              <label for="mm-range">Max mismatches: <span class="range-row" style="display:inline-flex"><input type="range" id="mm-range" min="0" max="10" value="0" style="width:130px;vertical-align:middle"><span class="val" id="mm-val">0</span></span></label>
-              <div class="hint">0 = perfect matches only. Each mismatch lowers the ranking score.</div>
-            </div>
-            <div class="field">
-              <label class="check-row"><input type="checkbox" id="require-pam" checked> Require compatible PAM</label>
-              <div class="hint">When off, PAM-incompatible sites are kept and scored lower.</div>
-            </div>
-            <details class="field" style="margin-bottom:0">
-              <summary style="cursor:pointer;font-size:12px;color:var(--text-faint)">Advanced — processing mode</summary>
-              <div class="mt-8">
-                <label for="backend-select" style="font-size:12px;color:var(--text-dim)">Processing mode</label>
-                <select id="backend-select" class="mt-8">
-                  <option value="auto">Automatic — recommended</option>
-                  <option value="cpu">CPU</option>
-                  <option value="gpu">GPU — accelerated</option>
-                  <option value="dask">Distributed CPU</option>
-                </select>
-                <div class="hint" id="backend-hint"></div>
-              </div>
-            </details>
-          </div>
-        </div>
-
-        <!-- 3 · Start analysis + live progress -->
-        <h3 class="mt-16" style="margin-bottom:10px"><span class="step-tag">3</span> Run analysis</h3>
-        <div class="run-bar">
-          <button class="btn primary" id="run-analysis" style="padding:12px 30px;font-size:15px">
-            ▶ Start Analysis
-          </button>
-          <button class="btn danger" id="cancel-analysis" style="display:none">■ Cancel</button>
-          <div id="run-status" class="run-status"></div>
-        </div>
-        <div class="config-summary mt-16" id="config-summary" style="display:none"></div>
-        <h3 class="mt-16" style="margin-bottom:10px">Analysis progress</h3>
-        <div class="progress-track" id="run-progress-wrap" style="display:none"><div class="progress-fill" id="run-progress"></div></div>
-        <div class="flex-between mt-8" id="run-meta" style="display:none;font-size:12px">
-          <span class="text-faint mono-sm" id="run-chunks"></span>
-          <span class="text-faint mono-sm" id="run-elapsed"></span>
-        </div>
-        <div id="run-error" class="mt-16"></div>
-      </div>
-
-      <!-- 4 · Off-target results -->
-      <div class="panel mt-16" id="results-panel" style="display:none">
-        <div class="flex-between">
-          <h3 style="margin-bottom:0"><span class="step-tag">4</span> Off-target results <span class="right" id="res-summary"></span></h3>
-        </div>
-        <div class="toolbar mt-16">
-          <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
-          <select id="res-strand"><option value="">All strands</option><option value="+">+ Forward</option><option value="-">− Reverse</option></select>
-          <select id="res-type"><option value="">All match types</option><option value="exact">Exact</option><option value="near">Near</option></select>
-          <select id="res-mm"><option value="">Any mismatches</option><option value="0">0</option><option value="1">≤ 1</option><option value="2">≤ 2</option><option value="3">≤ 3</option><option value="4">≤ 4</option></select>
-          <input type="number" id="res-minscore" placeholder="Min score" min="0" max="100" style="max-width:110px">
-        </div>
-        <div class="flex-between mb-8" style="font-size:12px">
-          <span class="text-faint" id="res-count"></span>
-          <span class="text-faint mono-sm" id="res-legend"></span>
-        </div>
-        <div class="tbl-wrap" style="max-height:46vh;overflow-y:auto">
-          <table class="tbl"><thead><tr>
-            <th>#</th><th>Score</th><th>Chromosome</th><th>Position</th><th>Strand</th><th>Mismatches</th><th>PAM</th><th>Type</th><th>Matched protospacer</th>
-          </tr></thead><tbody id="res-table"></tbody></table>
-        </div>
-        <div id="res-empty" class="empty-state mt-16" style="display:none">
-          <div class="big">No candidates match the current filters</div>
-          <div>Adjust filters or re-run with relaxed mismatch tolerance.</div>
-        </div>
-      </div>
-
-      <!-- Execution metrics — real measured values from the completed run -->
-      <div class="panel mt-16" id="exec-panel" style="display:none">
-        <h3>Run metrics <span class="right" id="exec-backend"></span></h3>
-        <div class="grid cols-4" id="exec-stats"></div>
-        <div class="hint mt-8" id="exec-note" style="font-size:11.5px"></div>
-      </div>
-
-      <!-- 5 · DNA alignment -->
-      <div class="panel mt-16" id="aln-panel" style="display:none">
-        <div class="flex-between">
-          <h3 style="margin-bottom:0">DNA alignment</h3>
-          <div class="btn-row">
-            <button class="btn sm" id="aln-prev">← Prev</button>
-            <button class="btn sm" id="aln-next">Next →</button>
-          </div>
-        </div>
-        <div class="mt-16">
-          <span class="badge backend" id="aln-rank"></span>
-          <span class="badge strand-plus" id="aln-strand" style="margin-left:8px"></span>
-          <span class="badge" id="aln-type" style="margin-left:8px"></span>
-        </div>
-        <div class="grid cols-4 mt-16" id="aln-meta"></div>
-        <div class="aln-panel mt-16">
-          <div class="aln-grid" id="aln-grid"></div>
-          <div class="aln-legend">
-            <span class="key"><span class="sw" style="background:rgba(45,212,191,.25)"></span>Match</span>
-            <span class="key"><span class="sw" style="background:rgba(248,113,113,.3);outline:1px solid rgba(248,113,113,.6)"></span>Mismatch</span>
-            <span class="key"><span class="sw" style="background:rgba(251,191,36,.2);outline:1px dashed rgba(251,191,36,.5)"></span>IUPAC ambiguous</span>
-            <span class="key"><span class="sw" style="background:rgba(34,211,238,.2)"></span>PAM</span>
-          </div>
-        </div>
-        <div class="grid cols-2 mt-16">
-          <div><h3 style="font-size:12px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.7px">Plus-strand context</h3><div class="seq-block" id="aln-context"></div></div>
-          <div><h3 style="font-size:12px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.7px">Score breakdown <span class="mono-sm" style="text-transform:none">geneware-heuristic-v1 · experimental</span></h3><div class="breakdown" id="aln-breakdown"></div></div>
-        </div>
-      </div>
-
-      <div id="ws-empty" class="empty-state mt-16">
-        <div class="big">Start an analysis</div>
-        <div>Load a genome above (or the example), set a guide, and press <b>Start Analysis</b>.</div>
-      </div>
-    </section>
-
-    <!-- ============ GENOME EXPLORER ============ -->
+    <!-- ============ GENOME WORKSPACE ============ -->
     <section class="view" id="view-genome">
       <div class="view-head">
         <h1>Genome <span class="accent">Workspace</span></h1>
-        <p>Upload a genome, inspect its records and statistics, and browse the sequence.</p>
+        <p>Upload a genome, inspect its records and statistics, and browse the sequence base by base.</p>
       </div>
       <div class="panel">
         <div class="flex-between">
@@ -294,17 +149,26 @@
           <h3 style="margin-bottom:0">Sequence viewer <span class="right" id="gv-record-name"></span></h3>
           <div class="btn-row">
             <select id="gv-rec" style="max-width:280px"></select>
+            <select id="gv-window" style="max-width:130px">
+              <option value="500">500 bp window</option>
+              <option value="2000" selected>2,000 bp window</option>
+              <option value="10000">10,000 bp window</option>
+            </select>
           </div>
         </div>
         <div class="flex-between mt-16">
           <div class="btn-row">
             <button class="btn sm" id="gv-prev">← Prev window</button>
             <button class="btn sm" id="gv-next">Next window →</button>
+            <span class="jump-box">
+              <input type="number" id="gv-jump" min="0" placeholder="Jump to bp…" style="width:130px">
+              <button class="btn sm ghost" id="gv-jump-btn">Go</button>
+            </span>
           </div>
           <span class="text-faint mono-sm" id="gv-range"></span>
         </div>
-        <div class="seq-block mt-16" id="gv-seq" style="max-height:300px"></div>
-        <div class="hint mt-8" id="gv-hint">Windows of up to 10,000 bp are fetched from the loaded genome; coordinates are 0-based.</div>
+        <div class="seq-block mt-16 seq-viewer" id="gv-seq" style="max-height:340px"></div>
+        <div class="hint mt-8" id="gv-hint">Windows are fetched from the loaded genome; coordinates are 0-based. Bases are colour-coded: <b class="b-A">A</b> <b class="b-C">C</b> <b class="b-G">G</b> <b class="b-T">T</b>.</div>
       </div>
       <div class="panel mt-16">
         <div class="flex-between">
@@ -320,7 +184,242 @@
       </div>
     </section>
 
-    <!-- ============ PERFORMANCE CENTER ============ -->
+    <!-- ============ GUIDE DESIGNER (single analysis workflow) ============ -->
+    <section class="view" id="view-workspace">
+      <div class="view-head">
+        <h1>Guide <span class="accent">Designer</span></h1>
+        <p>Configure the guide, PAM, and search scope, then start the analysis. Live progress appears in the run console; results open automatically when the scan completes.</p>
+      </div>
+
+      <div class="ws-grid">
+        <div class="ws-main">
+          <!-- 1 · Genome -->
+          <div class="panel">
+            <div class="flex-between">
+              <h3 style="margin-bottom:0"><span class="step-tag">1</span> Genome <span class="right" id="ws-genome-name"></span></h3>
+              <div class="btn-row">
+                <button class="btn sm ghost" id="genome-clear" style="display:none">Replace</button>
+              </div>
+            </div>
+            <div id="genome-error" class="mt-16"></div>
+            <div class="dropzone mt-16" id="dropzone-ws">
+              <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0 4 4m-4-4-4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+              <div class="dz-title">Drag &amp; drop a FASTA genome here</div>
+              <div class="dz-sub">.fasta / .fa / .fna · up to 512 MB · or</div>
+              <div class="btn-row" style="justify-content:center">
+                <label class="btn sm" style="cursor:pointer">Browse files<input type="file" id="fasta-file" accept=".fasta,.fa,.fna" style="display:none"></label>
+                <button class="btn sm ghost" id="genome-example">Load example genome</button>
+              </div>
+            </div>
+            <div id="genome-bar" class="mt-16"></div>
+            <div id="genome-detail" class="mt-16" style="display:none">
+              <div class="flex-between">
+                <select id="rec-select" style="max-width:340px"></select>
+                <span class="text-faint mono-sm" id="rec-meta"></span>
+              </div>
+              <div class="seq-block mt-8" id="rec-preview"></div>
+            </div>
+          </div>
+
+          <!-- 2 · Guide configuration -->
+          <div class="panel mt-16">
+            <h3><span class="step-tag">2</span> Guide configuration</h3>
+            <div class="grid cols-2">
+              <div>
+                <div class="field">
+                  <label for="guide-input">Guide spacer (5′→3′, IUPAC DNA, 10–30 nt)</label>
+                  <textarea id="guide-input" rows="2" class="mono" spellcheck="false">CCCGGGGNNNNAAAACCCC</textarea>
+                  <div class="hint" id="guide-hint"></div>
+                  <div class="seq-block mt-8" id="guide-preview" style="display:none"></div>
+                </div>
+                <div class="field">
+                  <label for="pam-input">PAM pattern(s) — IUPAC, comma-separated</label>
+                  <input type="text" id="pam-input" class="mono" value="NGG">
+                  <div class="hint">Required motif next to the protospacer on the candidate strand. N = any base.</div>
+                </div>
+              </div>
+              <div>
+                <div class="field">
+                  <label>Strand</label>
+                  <div class="btn-row">
+                    <label class="check-row"><input type="checkbox" id="strand-plus" checked> Forward (+)</label>
+                    <label class="check-row"><input type="checkbox" id="strand-minus" checked> Reverse (−)</label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="mm-range">Max mismatches: <span class="range-row" style="display:inline-flex"><input type="range" id="mm-range" min="0" max="10" value="0" style="width:130px;vertical-align:middle"><span class="val" id="mm-val">0</span></span></label>
+                  <div class="hint">0 = perfect matches only. Each mismatch lowers the ranking score.</div>
+                </div>
+                <div class="field">
+                  <label class="check-row"><input type="checkbox" id="require-pam" checked> Require compatible PAM</label>
+                  <div class="hint">When off, PAM-incompatible sites are kept and scored lower.</div>
+                </div>
+                <details class="field" style="margin-bottom:0">
+                  <summary style="cursor:pointer;font-size:12px;color:var(--ink-faint)">Advanced — processing mode</summary>
+                  <div class="mt-8">
+                    <label for="backend-select" style="font-size:12px;color:var(--ink-dim)">Processing mode</label>
+                    <select id="backend-select" class="mt-8">
+                      <option value="auto">Automatic — recommended</option>
+                      <option value="cpu">CPU</option>
+                      <option value="gpu">GPU — accelerated</option>
+                      <option value="dask">Distributed CPU</option>
+                    </select>
+                    <div class="hint" id="backend-hint"></div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="ws-side">
+          <!-- 3 · Run analysis -->
+          <div class="panel run-panel">
+            <h3><span class="step-tag">3</span> Run analysis</h3>
+            <button class="btn primary run-btn" id="run-analysis">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              Start Analysis
+            </button>
+            <button class="btn danger" id="cancel-analysis" style="display:none">■ Cancel</button>
+            <div id="run-status" class="run-status"></div>
+            <div class="config-summary mt-16" id="config-summary" style="display:none"></div>
+            <h3 class="mt-16" style="margin-bottom:10px">Analysis progress</h3>
+            <div class="progress-track" id="run-progress-wrap" style="display:none"><div class="progress-fill" id="run-progress"></div></div>
+            <div class="flex-between mt-8" id="run-meta" style="display:none;font-size:12px">
+              <span class="text-faint mono-sm" id="run-chunks"></span>
+              <span class="text-faint mono-sm" id="run-elapsed"></span>
+            </div>
+            <div id="run-error" class="mt-16"></div>
+          </div>
+        </aside>
+      </div>
+
+      <div id="ws-empty" class="empty-state mt-16">
+        <div class="big">Start an analysis</div>
+        <div>Load a genome above (or the example), set a guide, and press <b>Start Analysis</b>. Results and alignments open in the Results view when the scan completes.</div>
+      </div>
+    </section>
+
+    <!-- ============ RESULTS & ALIGNMENT ============ -->
+    <section class="view" id="view-results">
+      <div class="view-head">
+        <h1>Results <span class="accent">&amp; Alignment</span></h1>
+        <p>Ranked candidate sites from the latest completed scan. Select a row to inspect its full alignment.</p>
+      </div>
+
+      <div id="rv-banner" class="done-banner" style="display:none"></div>
+
+      <div id="rv-empty" class="empty-state">
+        <div class="big">No results yet</div>
+        <div>Run an analysis from Guide Designer — ranked candidates and alignments appear here when it completes.</div>
+        <div class="btn-row" style="justify-content:center;margin-top:16px">
+          <button class="btn primary" onclick="go('workspace')">Go to Guide Designer</button>
+        </div>
+      </div>
+
+      <!-- Off-target results -->
+      <div class="panel" id="results-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Candidate sites <span class="right" id="res-summary"></span></h3>
+        </div>
+        <div class="toolbar mt-16">
+          <input type="text" id="res-search" placeholder="Search sequence, chromosome, PAM…">
+          <select id="res-strand"><option value="">All strands</option><option value="+">+ Forward</option><option value="-">− Reverse</option></select>
+          <select id="res-type"><option value="">All match types</option><option value="exact">Exact</option><option value="near">Near</option></select>
+          <select id="res-mm"><option value="">Any mismatches</option><option value="0">0</option><option value="1">≤ 1</option><option value="2">≤ 2</option><option value="3">≤ 3</option><option value="4">≤ 4</option></select>
+          <input type="number" id="res-minscore" placeholder="Min score" min="0" max="100" style="max-width:110px">
+        </div>
+        <div class="flex-between mb-8" style="font-size:12px">
+          <span class="text-faint" id="res-count"></span>
+          <span class="text-faint mono-sm" id="res-legend"></span>
+        </div>
+        <div class="tbl-wrap tbl-results" style="max-height:52vh;overflow-y:auto">
+          <table class="tbl"><thead><tr>
+            <th>#</th><th>Score</th><th>Chromosome</th><th>Position</th><th>Strand</th><th>Mismatches</th><th>PAM</th><th>Type</th><th>Matched protospacer</th>
+          </tr></thead><tbody id="res-table"></tbody></table>
+        </div>
+        <div id="res-empty" class="empty-state mt-16" style="display:none">
+          <div class="big">No candidates match the current filters</div>
+          <div>Adjust filters or re-run with relaxed mismatch tolerance.</div>
+        </div>
+      </div>
+
+      <!-- DNA alignment -->
+      <div class="panel mt-16" id="aln-panel" style="display:none">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Alignment inspector</h3>
+          <div class="btn-row">
+            <button class="btn sm" id="aln-prev">← Prev</button>
+            <button class="btn sm" id="aln-next">Next →</button>
+          </div>
+        </div>
+        <div class="mt-16">
+          <span class="badge backend" id="aln-rank"></span>
+          <span class="badge strand-plus" id="aln-strand" style="margin-left:8px"></span>
+          <span class="badge" id="aln-type" style="margin-left:8px"></span>
+        </div>
+        <div class="grid cols-4 mt-16" id="aln-meta"></div>
+        <div class="aln-panel mt-16">
+          <div class="aln-grid" id="aln-grid"></div>
+          <div class="aln-legend">
+            <span class="key"><span class="sw" style="background:rgba(21,128,61,.14);outline:1px solid rgba(21,128,61,.35)"></span>Match</span>
+            <span class="key"><span class="sw" style="background:rgba(220,38,38,.14);outline:1px solid rgba(220,38,38,.5)"></span>Mismatch</span>
+            <span class="key"><span class="sw" style="background:rgba(217,119,6,.16);outline:1px dashed rgba(217,119,6,.55)"></span>IUPAC ambiguous</span>
+            <span class="key"><span class="sw" style="background:rgba(14,124,102,.12);outline:1px solid rgba(14,124,102,.4)"></span>PAM</span>
+          </div>
+        </div>
+        <div class="grid cols-2 mt-16">
+          <div><h3 class="sub-h">Plus-strand context</h3><div class="seq-block" id="aln-context"></div></div>
+          <div><h3 class="sub-h">Score breakdown <span class="mono-sm" style="text-transform:none">geneware-heuristic-v1 · experimental</span></h3><div class="breakdown" id="aln-breakdown"></div></div>
+        </div>
+      </div>
+
+      <!-- Execution metrics — real measured values from the completed run -->
+      <div class="panel mt-16" id="exec-panel" style="display:none">
+        <h3>Run metrics <span class="right" id="exec-backend"></span></h3>
+        <div class="grid cols-4" id="exec-stats"></div>
+        <div class="hint mt-8" id="exec-note" style="font-size:11.5px"></div>
+      </div>
+    </section>
+
+    <!-- ============ RESEARCH REPORTS ============ -->
+    <section class="view" id="view-reports">
+      <div class="view-head">
+        <h1>Research <span class="accent">Reports</span></h1>
+        <p>Download the results of your latest completed analysis as a publication-ready file.</p>
+      </div>
+      <div class="panel" id="export-panel" style="display:none">
+        <h3>Download report</h3>
+        <p class="text-dim" style="font-size:13px;margin:-6px 0 16px">Generated from the latest completed analysis only — every ranked candidate with locus, PAM, mismatches, alignment context, and the experimental ranking score.</p>
+        <div class="fmt-grid">
+          <a class="fmt-tile" href="/api/reports/csv"><b>CSV</b><span>Spreadsheet-ready candidate table</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" href="/api/reports/json"><b>JSON</b><span>Full structured analysis data</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" href="/api/reports/html"><b>HTML</b><span>Formatted report for sharing</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" href="/api/reports/pdf"><b>PDF</b><span>Publication-ready document</span><em>⬇ Download</em></a>
+        </div>
+        <div class="btn-row mt-16">
+          <a class="btn sm ghost" href="/api/reports/html?inline=1" target="_blank">Preview HTML report ↗</a>
+        </div>
+        <div class="hint mt-8" style="font-size:11.5px">Reports contain computationally predicted candidates — not validated biological predictions.</div>
+      </div>
+      <div class="panel mt-16">
+        <h3>About the results</h3>
+        <p class="text-dim" style="font-size:13px;line-height:1.7">
+          GeneWeaver reports <b>computationally predicted</b> protospacer matches ranked by an experimental
+          heuristic (<code>geneware-heuristic-v1</code>). Candidates are hypotheses for follow-up —
+          they are not confirmed off-target mutations and should be validated experimentally before use in a study.
+        </p>
+      </div>
+      <div id="reports-empty" class="empty-state mt-16">
+        <div class="big">No analysis results yet</div>
+        <div>Run an analysis from Guide Designer — the download buttons appear here when it completes.</div>
+        <div class="btn-row" style="justify-content:center;margin-top:16px">
+          <button class="btn primary" onclick="go('workspace')">Go to Guide Designer</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ PERFORMANCE ============ -->
     <section class="view" id="view-performance">
       <div class="view-head">
         <h1><span class="accent">Performance</span></h1>
@@ -337,7 +436,7 @@
         <h3>Run benchmark</h3>
         <div id="perf-nogenome" class="empty-state" style="display:none;padding:20px">
           <div class="big">No genome loaded</div>
-          <div>Load a genome in the Genome Workspace or Guide Configuration first — benchmarks run on real input data.</div>
+          <div>Load a genome in the Genome Workspace or Guide Designer first — benchmarks run on real input data.</div>
         </div>
         <div id="perf-form">
           <div class="grid cols-2">
@@ -397,43 +496,6 @@
       <div class="notice mt-16" style="font-size:12px">
         Timings are wall-clock measurements taken on this machine during each run; throughput is bases scanned per second.
         Results depend on genome size, processing mode, and system load — compare like-for-like runs only.
-      </div>
-    </section>
-
-    <!-- ============ RESEARCH REPORTS ============ -->
-    <section class="view" id="view-reports">
-      <div class="view-head">
-        <h1>Research <span class="accent">Reports</span></h1>
-        <p>Download the results of your latest completed analysis as a publication-ready file.</p>
-      </div>
-      <div class="panel" id="export-panel" style="display:none">
-        <div class="flex-between">
-          <h3 style="margin-bottom:0">Download report</h3>
-          <span class="text-faint" style="font-size:12px">Generated from the latest completed analysis only.</span>
-        </div>
-        <div class="btn-row mt-16">
-          <a class="btn" href="/api/reports/csv">⬇ CSV</a>
-          <a class="btn" href="/api/reports/json">⬇ JSON</a>
-          <a class="btn" href="/api/reports/html">⬇ HTML</a>
-          <a class="btn" href="/api/reports/pdf">⬇ PDF</a>
-          <a class="btn ghost" href="/api/reports/html?inline=1" target="_blank">Preview HTML ↗</a>
-        </div>
-        <div class="hint mt-8" style="font-size:11.5px">Reports contain every ranked candidate with locus, PAM, mismatches, alignment context, and the experimental ranking score — not a validated biological prediction.</div>
-      </div>
-      <div class="panel mt-16">
-        <h3>About the results</h3>
-        <p class="text-dim" style="font-size:13px;line-height:1.7">
-          GeneWeaver reports <b>computationally predicted</b> protospacer matches ranked by an experimental
-          heuristic (<code>geneware-heuristic-v1</code>). Candidates are hypotheses for follow-up —
-          they are not confirmed off-target mutations and should be validated experimentally before use in a study.
-        </p>
-      </div>
-      <div id="reports-empty" class="empty-state mt-16">
-        <div class="big">No analysis results yet</div>
-        <div>Run an analysis from Guide Configuration — the download buttons appear here when it completes.</div>
-        <div class="btn-row" style="justify-content:center;margin-top:16px">
-          <button class="btn primary" onclick="go('workspace')">Go to Guide Configuration</button>
-        </div>
       </div>
     </section>
 

@@ -53,12 +53,14 @@ def main():
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
 
         page.goto(BASE, wait_until="networkidle", timeout=60000)
-        page.wait_for_selector("#view-workspace.active", timeout=60000)
+        page.wait_for_selector("#view-dashboard.active", timeout=60000)
         page.wait_for_timeout(800)
-        check("app loads (workspace)", "Run analysis" in page.content())
-        shot(page, "01_workspace_empty")
+        check("app loads (dashboard)", "Start New Analysis" in page.content())
+        shot(page, "01_dashboard")
 
-        # --- Genome: load example ---
+        # --- Guide Designer: load example genome ---
+        page.click('button.nav-item[data-view="workspace"]')
+        page.wait_for_timeout(500)
         page.click("#genome-example")
         page.wait_for_selector("#genome-detail", state="visible", timeout=30000)
         page.wait_for_timeout(800)
@@ -126,7 +128,9 @@ def main():
         page.fill("#res-search", "")
         page.wait_for_timeout(300)
 
-        # --- Reports ---
+        # --- Reports view ---
+        page.click('button.nav-item[data-view="reports"]')
+        page.wait_for_timeout(600)
         page.wait_for_selector("#export-panel", state="visible", timeout=10000)
         for fmt in ("csv", "json", "html", "pdf"):
             with page.expect_download(timeout=20000) as dl_info:
@@ -138,7 +142,9 @@ def main():
             check(f"{fmt.upper()} report downloads ({size} B)", size > 100)
         shot(page, "08_reports")
 
-        # --- Invalid inputs ---
+        # --- Invalid inputs (back on Guide Designer) ---
+        page.click('button.nav-item[data-view="workspace"]')
+        page.wait_for_timeout(500)
         page.fill("#guide-input", "NOT_A_GUIDE!!!")
         page.wait_for_timeout(300)
         check("invalid guide flagged", "Invalid characters" in page.inner_text("#guide-hint"))
@@ -147,11 +153,12 @@ def main():
         check("invalid guide blocked client-side",
               "Fix the guide" in page.inner_text("#run-error"))
 
-        # --- System view ---
-        page.click('button.nav-item[data-view="system"]')
+        # --- Performance view (backend capability cards) ---
+        page.click('button.nav-item[data-view="performance"]')
         page.wait_for_timeout(800)
-        check("system info shows backends", "GPU" in page.content() and "Dask" in page.content())
-        shot(page, "09_system")
+        check("performance cards show backends",
+              "GPU acceleration" in page.content() and "Distributed processing" in page.content())
+        shot(page, "09_performance")
 
         js_errors = [e for e in errors if "favicon" not in e.lower()]
         check("no JS/page errors", len(js_errors) == 0, "; ".join(js_errors[:3]))

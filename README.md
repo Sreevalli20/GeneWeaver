@@ -19,11 +19,15 @@ plainly.
 
 * **Python:** 3.14.6 — verified, unchanged.
 * **GPU:** NVIDIA GeForce RTX 5050 Laptop GPU (8 GiB VRAM, compute
-  capability 12.0) — **GPU compute works** through `numba.cuda`
-  (Numba JIT-compiles CUDA via LLVM/NVVM; no `nvcc` toolkit needed).
-  The CUDA libraries are auto-provisioned from the
-  `nvidia-cuda-*-cu12` pip wheels into a CUDA_HOME-layout cache dir.
-  `python -m geneware.cli gpu-status` reports the real probe result.
+  capability 12.0) is present, but the GPU backend is **currently
+  unavailable on this machine**: Windows Application Control (WDAC)
+  blocks the `numba.cuda` native `_extras` DLL
+  (`ImportError: DLL load failed while importing _extras`). The CPU
+  numba-JIT engine is unaffected. `python -m geneware.cli gpu-status`
+  reports the real probe result, and the UI hides the GPU option and
+  says why. If the policy is relaxed or the DLLs are allow-listed, the
+  same code path works unchanged (it was verified earlier on this
+  machine).
 * **CPU engine:** numba 0.68.1 JIT-compiles the scan kernel (no CUDA
   involved). If numba ever fails to import, the encoded pure-Python
   fallback is used automatically (~5x slower, identical results).
@@ -38,7 +42,7 @@ plainly.
 | reportlab    | 4.2.5  | PDF report export |
 | dask         | 2024.12.1 | distributed CPU chunk processing |
 | distributed  | 2024.12.1 | LocalCluster backend |
-| numba        | 0.68.1 | CPU JIT engine + `numba.cuda` GPU backend (both verified working) |
+| numba        | 0.68.1 | CPU JIT engine verified; `numba.cuda` currently blocked by WDAC policy |
 | nvidia-cuda-nvcc-cu12 / -nvrtc-cu12 / -runtime-cu12 | 12.8.x | CUDA libs auto-linked by `gpu.py` into a CUDA_HOME cache dir |
 | cupy         | not installed | optional alternative GPU backend |
 | pytest       | 8.3.3  | test runner |
@@ -122,7 +126,7 @@ pytest.ini         pytest-asyncio configuration
   lowers confidence without being counted as a mismatch. `score_breakdown`
   exposes every penalty component for the selected candidate and reports.
 
-### GPU acceleration (`gpu.py`) — verified working on this machine
+### GPU acceleration (`gpu.py`) — implemented, currently blocked by OS policy
 * Real detection probe: `numba.cuda` first, `cupy` second; reports
   device name, total and free VRAM (`cuMemGetInfo`), and compute
   capability (RTX 5050, CC 12.0).
@@ -141,15 +145,17 @@ pytest.ini         pytest-asyncio configuration
   including ambiguous bases. GPU and CPU results were verified equal
   on randomized IUPAC sequences.
 * `scan_with_fallback` returns a truthful `'gpu'`/`'cpu'` backend tag.
-* GPU runs now report a measured breakdown: host→device transfer time,
+* GPU runs report a measured breakdown: host→device transfer time,
   kernel execution time (synchronised `cuda.synchronize()` per launch),
   device→host copy time, and free-VRAM delta via `cuMemGetInfo`
-  (`gpu_timing` in analysis extras / benchmark `details`). On this
-  machine the 20 Mbp benchmark spent ~1.0 s of its ~1.4 s GPU scan in
-  H2D transfers — the kernel itself is ~0.04 s — an honest illustration
-  that at this input size the GPU is transfer-bound.
-* On machines without numba/CUDA libraries the UI and `gpu-status`
-  report GPU as unavailable with the exact requirements.
+  (`gpu_timing` in analysis extras / benchmark `details`).
+* **Current status on this machine:** the probe fails at
+  `import numba.cuda` — WDAC blocks `numba/cuda/cudadrv/_extras.pyd`,
+  so `gpu-status` reports `available: false` with the exact reason and
+  requirements, the GPU option is omitted from the backend selectors,
+  and `auto` resolves to Dask. The CUDA code path itself is intact and
+  was verified earlier (kernel ~0.04 s, H2D ~1.0 s on the 20 Mbp
+  benchmark — transfer-bound at that size).
 
 ### Dask processing (`dask_engine.py`, Dask tab)
 * Genome split into `GenomeChunk`s; each chunk is an independent task
@@ -225,8 +231,8 @@ pytest.ini         pytest-asyncio configuration
 * `--backend auto` (CLI and dashboard) resolves to the best genuinely
   available backend at run time: GPU → Dask parallel CPU → sequential
   CPU; `result.backend`/`processing_method` always report what actually
-  ran. On this machine `auto` resolves to GPU (numba-cuda) when it is
-  usable.
+  ran. On this machine `auto` currently resolves to Dask (GPU blocked
+  by policy, see above).
 
 #### Measured on this machine (20 Mbp synthetic genome, guide 20 nt,
 max_mismatches=0, both strands, chunk_size=1 Mb, overlap=64)
@@ -234,9 +240,12 @@ max_mismatches=0, both strands, chunk_size=1 Mb, overlap=64)
 | Backend | Align time | Throughput | Candidates |
 |---------|-----------|------------|------------|
 | CPU numba-JIT | 3.21 s | ~6.2 M bases/s | 90 |
-| GPU numba-cuda (RTX 5050) | 1.42 s | ~14.1 M bases/s | 90 |
+| GPU numba-cuda (RTX 5050) † | 1.42 s | ~14.1 M bases/s | 90 |
 | Dask processes (4 workers) | 6.37 s | ~3.1 M bases/s | 90 |
 | CPU pure-Python fallback | ~27 s | ~0.7 M bases/s | 90 |
+
+† GPU row measured when the CUDA path was usable; it is currently
+blocked on this machine by the WDAC policy described above.
 
 Measured via the web Performance Center (`/api/benchmark`) on
 `data/bench_20mb.fasta`, guide `GAGTCCGAGCAGAAGAAGAA` (20 nt),
@@ -273,18 +282,22 @@ python -m geneware
 ```
 
 Launches the GeneWeaver web workspace — a FastAPI backend
-(`geneware/server.py`) serving a single-page dark scientific UI
+(`geneware/server.py`) serving a single-page scientific UI
 (`geneware/static/`) — at `http://localhost:8501` (the browser opens
 automatically; pass `--port N` to change it, and the launcher refuses
 to silently attach to a stale process on the same port).
 
-Five views cover the full research workflow:
+Six views cover the full research workflow:
 
-1. **Dashboard** — project identity, genome workspace status (records,
-   bases, GC%, ambiguity), last-analysis summary, real backend
-   availability (CPU/GPU/Dask probes), a primary "Begin analysis"
-   action, and the session's analysis history.
-2. **Analysis workspace** — the single-screen workflow:
+1. **Home** — project identity, genome workspace status (records,
+   bases, GC%, base-composition bar, per-record overview), last-analysis
+   card, real backend availability chips, the session's analysis
+   history table, and a "how it works" stepper.
+2. **Genome Workspace** — upload/example/clear controls, aggregate
+   sequence statistics, a paged sequence viewer (up to 10,000 bp
+   windows fetched via `/api/genome/sequence`, prev/next/jump
+   navigation, per-base colouring), and a searchable records table.
+3. **Guide Designer** — the single-screen analysis workflow:
    **Load Genome → Configure Guide → Analyze → Inspect Results → Export
    Report**. Drag-and-drop `.fasta`/`.fa`/`.fna` onto either genome
    panel, use the browse button, load the bundled example, or
@@ -295,28 +308,29 @@ Five views cover the full research workflow:
    pattern(s), strand selection, max-mismatch slider, require-PAM
    toggle, and a live configuration summary; backend
    (auto/CPU/GPU/Dask) under *Advanced* and only offered when genuinely
-   available. One prominent **Run analysis** action with live chunk
+   available. One prominent **Start Analysis** action with live chunk
    progress, elapsed time and a cooperative **Cancel** button
    (the scan stops at the next chunk boundary); duplicate runs are
-   rejected. Ranked candidates with score bars, search and
-   strand/type/mismatch/min-score filters; click a row for the
-   nucleotide-by-nucleotide alignment inspector (match/mismatch/
-   IUPAC-ambiguous highlighting, PAM row, plus-strand context, score
-   breakdown, prev/next navigation). CSV, JSON, HTML and PDF downloads
-   generated by the real report engine, plus an HTML preview.
-3. **Genome Explorer** — upload/example/clear controls, aggregate
-   sequence statistics, a paged sequence viewer (up to 10,000 bp
-   windows fetched via `/api/genome/sequence`, prev/next navigation,
-   per-base colouring), and a searchable records table.
-4. **Performance Center** — real backend cards (CPU cores/numba, GPU
-   device/VRAM/CC, Dask availability), a benchmark runner
-   (`POST /api/benchmark`, background job with chunk progress) for
-   cpu/gpu/dask/auto on the loaded genome, a recorded-run history table
-   with per-row detail expansion (GPU H2D/kernel/D2H/VRAM timings,
-   Dask backend, Python peak memory), and an automatic CPU-vs-GPU
-   comparison card (speedup + candidate-signature consistency) whenever
-   both backends benchmarked the identical workload.
-5. **System** — runtime, GPU/Dask probes, last-analysis diagnostics.
+   rejected.
+4. **Results & Alignment** — completion banner, ranked candidates with
+   score bars, search and strand/type/mismatch/min-score filters,
+   click-row nucleotide-by-nucleotide alignment inspector
+   (match/mismatch/IUPAC-ambiguous highlighting, PAM row, plus-strand
+   context, score breakdown, prev/next navigation), and a measured
+   run-metrics panel (scan/total time, throughput, chunks, peak
+   memory, GPU/Dask detail when present).
+5. **Research Reports** — CSV, JSON, HTML and PDF downloads generated
+   by the real report engine, plus an HTML preview, and the
+   scientific-notation note about the heuristic score.
+6. **Performance** — real backend cards (CPU threads/engine, GPU
+   device/VRAM/CC or the exact unavailability reason, Dask
+   availability), a benchmark runner (`POST /api/benchmark`,
+   background job with chunk progress) for cpu/gpu/dask/auto on the
+   loaded genome, a recorded-run history table with per-row detail
+   expansion (GPU H2D/kernel/D2H/VRAM timings, Dask backend, Python
+   peak memory), and an automatic CPU-vs-GPU comparison card
+   (speedup + candidate-signature consistency) whenever both backends
+   benchmarked the identical workload.
 
 Web API (`geneware/server.py`): `/api/system`, `/api/genome`,
 `/api/genome/upload`, `/api/genome/example`, `/api/genome/sequence`,

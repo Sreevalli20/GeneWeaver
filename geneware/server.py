@@ -19,7 +19,6 @@ this is a desktop research workbench, not a multi-user service.
 from __future__ import annotations
 
 import threading
-import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,25 +29,30 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, store
 from .aligner import (
     DEFAULT_PAM_PATTERNS,
     DEFAULT_STRANDS,
     AlignError,
+    Candidate,
+    ScanStats,
     validate_guide,
 )
 from .alignment_view import alignment_segments, candidate_view
 from .fasta import FastaParseError, FastaRecord, compute_stats, iter_fasta
-from .pipeline import AnalysisError, run_analysis, run_benchmark
+from .pipeline import (
+    AnalysisResult,
+    run_analysis,
+    run_benchmark,
+)
 from .reports import write_csv, write_html, write_json, write_pdf
-from .scoring import score_breakdown
+from .scoring import ScoredCandidate, score_breakdown
+from .store import MAX_UPLOAD_BYTES
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 EXAMPLE_FASTA = Path(__file__).resolve().parent.parent / "data" / "example.fasta"
-UPLOAD_DIR = Path(__import__("tempfile").gettempdir()) / "geneware_uploads"
 REPORT_DIR = Path(__import__("tempfile").gettempdir()) / "geneware_reports"
-ALLOWED_SUFFIXES = {".fasta", ".fa", ".fna"}
-MAX_UPLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB
+ALLOWED_SUFFIXES = store.ALLOWED_SUFFIXES
 
 app = FastAPI(title="GeneWeaver", version=__version__)
 
@@ -110,6 +114,7 @@ _state: dict[str, Any] = {
     },
     "cancel_requested": False,
 }
+_state["history"] = store.load_history()
 _lock = threading.Lock()
 
 
@@ -154,6 +159,11 @@ def _load_fasta(path: Path, name: str) -> dict[str, Any]:
     except FastaParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     stats = compute_stats(records).to_dict()
+    try:
+        if Path(path).resolve().parent == store.genome_dir().resolve():
+            store.write_genome_stats(Path(path).name, stats)
+    except OSError:
+        pass
     with _lock:
         _state["fasta_path"] = str(path)
         _state["fasta_name"] = name
@@ -252,6 +262,7 @@ def system_info() -> dict[str, Any]:
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "cpu_count": os.cpu_count(),
+        "data_dir": str(store.data_dir()),
     }
     try:
         import numba
@@ -305,8 +316,8 @@ async def upload_genome(file: UploadFile) -> dict[str, Any]:
             detail=f"unsupported file type {suffix!r}; "
                    "expected .fasta/.fa/.fna",
         )
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    dest = UPLOAD_DIR / Path(file.filename or "genome.fasta").name
+    store.ensure_dirs()
+    dest = store.genome_dir() / store.safe_filename(file.filename or "")
     size = 0
     with dest.open("wb") as out:
         while chunk := await file.read(1024 * 1024):
@@ -317,6 +328,47 @@ async def upload_genome(file: UploadFile) -> dict[str, Any]:
                 raise HTTPException(status_code=413, detail="file too large")
             out.write(chunk)
     return _load_fasta(dest, dest.name)
+
+
+# ---------------------------------------------------------------------------
+# genome library — previously uploaded FASTA files persist across restarts
+# ---------------------------------------------------------------------------
+
+@app.get("/api/genomes")
+def genome_library() -> dict[str, Any]:
+    loaded = _state["fasta_name"]
+    items = []
+    for entry in store.list_genomes():
+        entry["loaded"] = entry["name"] == loaded
+        items.append(entry)
+    return {"items": items}
+
+
+@app.post("/api/genomes/{name}/load")
+def load_library_genome(name: str) -> dict[str, Any]:
+    path = store.genome_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="genome not found")
+    return _load_fasta(path, path.name)
+
+
+@app.delete("/api/genomes/{name}")
+def delete_library_genome(name: str) -> dict[str, Any]:
+    path = store.genome_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="genome not found")
+    was_loaded = _state["fasta_name"] == path.name
+    store.delete_genome(name)
+    if was_loaded:
+        with _lock:
+            _state["fasta_path"] = None
+            _state["fasta_name"] = None
+            _state["records"] = []
+            _state["stats"] = None
+            _state["analysis"] = None
+            _state["job"] = _fresh_job()
+            _state["cancel_requested"] = False
+    return {"deleted": True, "was_loaded": was_loaded}
 
 
 @app.post("/api/genome/example")
@@ -397,10 +449,25 @@ def start_analysis(req: AnalyzeRequest) -> dict[str, Any]:
                     status="done", message="complete",
                     finished=_utcnow(),
                 )
-                _state["history"].append({
-                    "finished": _utcnow(),
-                    "summary": _analysis_summary(result),
-                })
+            # Persist the full payload so the run can be reopened later
+            # and exported again; history gets a matching summary entry.
+            payload = result.analysis_dict()
+            payload["finished"] = _utcnow()
+            try:
+                analysis_id = store.save_analysis(payload)
+            except OSError:
+                analysis_id = None
+            entry = {
+                "id": analysis_id,
+                "finished": payload["finished"],
+                "summary": _analysis_summary(result),
+            }
+            try:
+                store.append_history(entry)
+            except OSError:
+                pass
+            with _lock:
+                _state["history"].append(entry)
         except _AnalysisCancelled:
             with _lock:
                 _state["job"].update(
@@ -556,9 +623,8 @@ def results(limit: int = 500, offset: int = 0) -> dict[str, Any]:
     return {"total": len(scored), "offset": offset, "items": items}
 
 
-@app.get("/api/candidates/{rank}/alignment")
-def candidate_alignment(rank: int) -> dict[str, Any]:
-    analysis = _require_analysis()
+def _alignment_payload(analysis: AnalysisResult, rank: int) -> dict[str, Any]:
+    """Full alignment view for candidate ``rank`` (1-based) of ``analysis``."""
     if not (1 <= rank <= len(analysis.scored)):
         raise HTTPException(status_code=404, detail="candidate not found")
     scored = analysis.scored[rank - 1]
@@ -607,6 +673,131 @@ def candidate_alignment(rank: int) -> dict[str, Any]:
     }
 
 
+@app.get("/api/candidates/{rank}/alignment")
+def candidate_alignment(rank: int) -> dict[str, Any]:
+    analysis = _require_analysis()
+    return _alignment_payload(analysis, rank)
+
+
+# ---------------------------------------------------------------------------
+# saved analyses — persisted results that can be reopened and re-exported
+# ---------------------------------------------------------------------------
+
+def _candidate_from_dict(d: dict[str, Any]) -> Candidate:
+    return Candidate(
+        chromosome=d["chromosome"],
+        start=int(d["start"]),
+        end=int(d["end"]),
+        strand=d["strand"],
+        mismatches=int(d["mismatches"]),
+        mismatch_positions=tuple(d.get("mismatch_positions") or ()),
+        pam=d.get("pam", ""),
+        pam_compatible=bool(d.get("pam_compatible", True)),
+        guide=d.get("guide", ""),
+        matched_sequence=d.get("matched_sequence", ""),
+        genomic_sequence=d.get("genomic_sequence", ""),
+        ambiguous_positions=tuple(d.get("ambiguous_positions") or ()),
+    )
+
+
+def _restore_analysis(payload: dict[str, Any]) -> AnalysisResult:
+    """Rebuild an AnalysisResult from a persisted analysis payload.
+
+    Record sequences are re-parsed from the original FASTA when it still
+    exists; when it does not, candidates still carry their stored
+    matched/genomic sequences so tables and alignments remain correct —
+    only plus-strand context windows are unavailable.
+    """
+    records: list[FastaRecord] = []
+    fasta_path = payload.get("fasta_path") or ""
+    try:
+        records = list(iter_fasta(fasta_path))
+    except Exception:
+        records = []
+    scored = [
+        ScoredCandidate(_candidate_from_dict(d), float(d.get("score", 0.0)))
+        for d in payload.get("candidates") or []
+    ]
+    scan_stats = payload.get("scan_stats") or {}
+    stats = ScanStats(
+        bases_processed=int(scan_stats.get("bases_processed", 0)),
+        windows_evaluated=int(scan_stats.get("windows_evaluated", 0)),
+        candidates_found=int(scan_stats.get("candidates_found", 0)),
+        chunks_scanned=int(scan_stats.get("chunks_scanned", 0)),
+    )
+    return AnalysisResult(
+        backend=payload.get("backend", "cpu"),
+        guide=payload.get("guide", ""),
+        pam_patterns=tuple(payload.get("pam_patterns") or ()),
+        strands=tuple(payload.get("strands") or ()),
+        max_mismatches=int(payload.get("max_mismatches", 0)),
+        require_pam=bool(payload.get("require_pam", True)),
+        fasta_path=fasta_path,
+        records=records,
+        sequence_stats=payload.get("sequence_stats") or {},
+        candidates=[s.candidate for s in scored],
+        scored=scored,
+        stats=stats,
+        score_summary=payload.get("score_summary") or {},
+        elapsed_seconds=float(payload.get("elapsed_seconds", 0.0)),
+        extra=payload.get("extra") or {},
+    )
+
+
+def _load_saved_analysis(analysis_id: str) -> tuple[dict[str, Any], AnalysisResult]:
+    payload = store.load_analysis(analysis_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="analysis not found")
+    return payload, _restore_analysis(payload)
+
+
+@app.get("/api/analyses")
+def list_saved_analyses() -> dict[str, Any]:
+    return {"items": store.list_analyses()}
+
+
+@app.get("/api/analyses/{analysis_id}")
+def get_saved_analysis(analysis_id: str) -> dict[str, Any]:
+    payload, analysis = _load_saved_analysis(analysis_id)
+    fasta_path = payload.get("fasta_path") or ""
+    return {
+        "id": payload.get("id"),
+        "finished": payload.get("finished"),
+        "summary": _analysis_summary(analysis),
+        "genome_available": bool(fasta_path) and Path(fasta_path).is_file(),
+        "fasta_path": fasta_path,
+    }
+
+
+@app.get("/api/analyses/{analysis_id}/results")
+def saved_analysis_results(
+    analysis_id: str, limit: int = 500, offset: int = 0
+) -> dict[str, Any]:
+    _, analysis = _load_saved_analysis(analysis_id)
+    scored = analysis.scored
+    limit = max(1, min(limit, 5000))
+    offset = max(0, offset)
+    items = []
+    for i, s in enumerate(scored[offset : offset + limit], start=offset):
+        d = s.to_dict()
+        d["rank"] = i + 1
+        items.append(d)
+    return {"total": len(scored), "offset": offset, "items": items}
+
+
+@app.get("/api/analyses/{analysis_id}/alignment")
+def saved_candidate_alignment(analysis_id: str, rank: int) -> dict[str, Any]:
+    _, analysis = _load_saved_analysis(analysis_id)
+    return _alignment_payload(analysis, rank)
+
+
+@app.delete("/api/analyses/{analysis_id}")
+def delete_saved_analysis(analysis_id: str) -> dict[str, Any]:
+    if not store.delete_analysis(analysis_id):
+        raise HTTPException(status_code=404, detail="analysis not found")
+    return {"deleted": True}
+
+
 _REPORT_WRITERS = {
     "csv": (write_csv, "text/csv"),
     "json": (write_json, "application/json"),
@@ -616,8 +807,13 @@ _REPORT_WRITERS = {
 
 
 @app.get("/api/reports/{fmt}")
-def download_report(fmt: str, inline: bool = False) -> FileResponse:
-    analysis = _require_analysis()
+def download_report(
+    fmt: str, inline: bool = False, analysis_id: str | None = None
+) -> FileResponse:
+    if analysis_id:
+        _, analysis = _load_saved_analysis(analysis_id)
+    else:
+        analysis = _require_analysis()
     if fmt not in _REPORT_WRITERS:
         raise HTTPException(status_code=404, detail="unknown report format")
     writer, media_type = _REPORT_WRITERS[fmt]
@@ -630,6 +826,31 @@ def download_report(fmt: str, inline: bool = False) -> FileResponse:
         filename=path.name,
         content_disposition_type="inline" if inline else "attachment",
     )
+
+
+# ---------------------------------------------------------------------------
+# settings — persisted user preferences
+# ---------------------------------------------------------------------------
+
+class SettingsRequest(BaseModel):
+    default_backend: str | None = None
+    pam_patterns: str | None = None
+    strands: list[str] | None = None
+    max_mismatches: int | None = None
+    require_pam: bool | None = None
+    chunk_size: int | None = None
+    overlap: int | None = None
+
+
+@app.get("/api/settings")
+def get_settings() -> dict[str, Any]:
+    return {"settings": store.load_settings()}
+
+
+@app.put("/api/settings")
+def put_settings(req: SettingsRequest) -> dict[str, Any]:
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    return {"settings": store.save_settings(payload)}
 
 
 # SPA entry point — explicit routes take precedence over the static mount.

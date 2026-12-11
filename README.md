@@ -287,7 +287,7 @@ Launches the GeneWeaver web workspace — a FastAPI backend
 automatically; pass `--port N` to change it, and the launcher refuses
 to silently attach to a stale process on the same port).
 
-Six views cover the full research workflow:
+Eight views cover the full research workflow:
 
 1. **Home** — project identity, genome workspace status (records,
    bases, GC%, base-composition bar, per-record overview), last-analysis
@@ -331,13 +331,31 @@ Six views cover the full research workflow:
    peak memory), and an automatic CPU-vs-GPU comparison card
    (speedup + candidate-signature consistency) whenever both backends
    benchmarked the identical workload.
+7. **Analysis History** — every completed scan is persisted under
+   `~/.geneware/analyses/` (override with `GENEWARE_DATA_DIR`). Reopen
+   any run to inspect its stored candidates and alignments, regenerate
+   CSV/JSON/HTML/PDF reports for it, or delete it. History survives
+   restarts (`history.jsonl`).
+8. **Settings** — persisted analysis defaults (processing mode, PAM,
+   strands, mismatch tolerance, require-PAM, benchmark chunk size)
+   applied to the configuration forms, plus real system info and the
+   data-directory location.
+
+The Genome Workspace also includes a **genome library**: uploaded
+FASTA files are stored under `~/.geneware/genomes/` with cached
+statistics, so they can be reloaded in any session, inspected, or
+deleted.
 
 Web API (`geneware/server.py`): `/api/system`, `/api/genome`,
 `/api/genome/upload`, `/api/genome/example`, `/api/genome/sequence`,
+`/api/genomes` (+ `/{name}/load`, `DELETE /{name}`),
 `/api/analyze`, `/api/analysis`, `/api/analysis/cancel`, `/api/results`,
-`/api/candidates/{rank}/alignment`, `/api/benchmark`,
-`/api/benchmark/status`, `/api/benchmarks`, `/api/history`,
-`/api/reports/{csv,json,html,pdf}`.
+`/api/candidates/{rank}/alignment`, `/api/analyses` (+ `/{id}`,
+`/{id}/results`, `/{id}/alignment`, `DELETE /{id}`),
+`/api/benchmark`, `/api/benchmark/status`, `/api/benchmarks`,
+`/api/history`, `/api/settings` (GET/PUT),
+`/api/reports/{csv,json,html,pdf}` (optional `?analysis_id=` for saved
+runs).
 
 ### Legacy Streamlit dashboard (optional)
 

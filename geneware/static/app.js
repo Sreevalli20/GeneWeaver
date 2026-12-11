@@ -17,6 +17,10 @@ const state = {
   history: [],
   benchmarks: [],
   gv: { record: null, start: 0, window: 2000 },
+  viewing: null,        // {id, summary, finished} when inspecting a saved analysis
+  analyses: [],         // saved analyses from /api/analyses
+  genomes: [],          // genome library entries
+  settings: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -62,10 +66,12 @@ function go(view) {
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
   $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   if (view === "dashboard") renderDashboard();
-  if (view === "genome") { renderGenome(); initSequenceViewer(); renderSequenceViewer(); }
+  if (view === "genome") { renderGenome(); initSequenceViewer(); renderSequenceViewer(); refreshGenomeLibrary(); }
   if (view === "results") renderResults();
+  if (view === "history") { refreshAnalyses(); }
   if (view === "performance") renderPerformance();
   if (view === "reports") renderReports();
+  if (view === "settings") renderSettings();
   $("#main").scrollTop = 0;
 }
 $$(".nav-item").forEach((b) => (b.onclick = () => go(b.dataset.view)));
@@ -81,10 +87,39 @@ async function boot() {
   await refreshJob();
   await refreshHistory();
   await refreshBenchmarks();
+  await refreshAnalyses();
+  await refreshGenomeLibrary();
+  await loadSettings();
+  applySettingsToForms();
+  restoreViewing();
   initSequenceViewer();
   renderDashboard();
   renderConfigHints();
   startPolling();
+}
+
+/* Persist which saved analysis is open so a reload keeps the context. */
+function persistViewing() {
+  try {
+    if (state.viewing) sessionStorage.setItem("gw_viewing", state.viewing.id);
+    else sessionStorage.removeItem("gw_viewing");
+  } catch (_) {}
+}
+async function restoreViewing() {
+  let id = null;
+  try { id = sessionStorage.getItem("gw_viewing"); } catch (_) {}
+  if (!id) return;
+  try {
+    const meta = await api(`/api/analyses/${encodeURIComponent(id)}`);
+    state.viewing = { id, summary: meta.summary, finished: meta.finished, fasta_name: meta.summary.fasta_name };
+    await loadResults();
+    state.resultsLoaded = true;
+    showResultsPanel();
+    renderResults();
+  } catch (_) {
+    try { sessionStorage.removeItem("gw_viewing"); } catch (_) {}
+    state.viewing = null;
+  }
 }
 
 function startPolling() {
@@ -100,6 +135,7 @@ function startPolling() {
     } else {
       $("#nav-job-badge").style.display = "none";
       if (state.job && state.job.status === "done" && wasRunning) {
+        state.viewing = null; persistViewing();
         await loadResults();
         state.resultsLoaded = true;
         showResultsPanel();
@@ -253,7 +289,7 @@ function renderDashboard() {
   $("#dash-history-empty").style.display = items.length ? "none" : "";
   $("#dash-history").innerHTML = items.map((h) => {
     const m = h.summary || {};
-    return `<tr>
+    return `<tr ${h.id ? `data-hid="${esc(h.id)}" style="cursor:pointer" title="Open saved analysis"` : ""}>
       <td class="num">${esc((h.finished || "").replace("T", " ").slice(0, 19))}</td>
       <td>${esc(modeLabel(m.processing_method || m.backend))}</td>
       <td class="seq">${esc(m.guide || "—")}</td>
@@ -262,6 +298,8 @@ function renderDashboard() {
       <td>${esc(m.fasta_name || "—")}</td>
     </tr>`;
   }).join("");
+  $$("#dash-history tr[data-hid]").forEach((tr) =>
+    (tr.onclick = () => openAnalysis(tr.dataset.hid)));
 }
 
 /* ---------------- genome ---------------- */
@@ -617,6 +655,7 @@ $("#run-analysis").onclick = async () => {
     state.runStartMs = Date.now();
     state.selectedRank = null;
     state.aln = null;
+    state.viewing = null; persistViewing();
     resetResults();
   } catch (e) {
     err.innerHTML = `<div class="error-box">${esc(e.message)}</div>`;
@@ -742,15 +781,27 @@ function renderExecPanel(s) {
 }
 
 /* ---------------- results ---------------- */
+function resultsEndpoint() {
+  return state.viewing
+    ? `/api/analyses/${encodeURIComponent(state.viewing.id)}/results?limit=5000`
+    : "/api/results?limit=5000";
+}
+function alignmentEndpoint(rank) {
+  return state.viewing
+    ? `/api/analyses/${encodeURIComponent(state.viewing.id)}/alignment?rank=${rank}`
+    : `/api/candidates/${rank}/alignment`;
+}
+
 async function loadResults() {
   try {
-    const d = await api("/api/results?limit=5000");
+    const d = await api(resultsEndpoint());
     state.results = d.items || [];
     state.resultsTotal = d.total;
   } catch (_) { state.results = []; state.resultsTotal = 0; }
 }
 
 function resetResults() {
+  state.viewing = null; persistViewing();
   state.results = [];
   state.resultsTotal = 0;
   state.resultsLoaded = false;
@@ -771,18 +822,31 @@ function resetResults() {
 }
 
 function showResultsPanel() {
-  const s = state.job && state.job.summary;
+  const s = state.viewing ? state.viewing.summary : (state.job && state.job.summary);
   if (!s) return;
   const rb = $("#rv-banner");
   if (rb) {
     rb.style.display = "";
-    rb.innerHTML = `
-      <span class="db-check">✓</span>
-      <div class="db-text">
-        <b>Analysis complete</b>
-        <span>${fmtInt(s.candidate_count)} candidate${s.candidate_count === 1 ? "" : "s"} ranked · guide <code>${esc(s.guide || "")}</code> · ${esc(modeLabel(s.processing_method || s.backend))} · ${fmtSec(s.elapsed_seconds)} · ${esc(s.fasta_name || "")}</span>
-      </div>
-      <button class="btn sm" onclick="go('reports')">Export report →</button>`;
+    if (state.viewing) {
+      rb.innerHTML = `
+        <span class="db-check">🕘</span>
+        <div class="db-text">
+          <b>Viewing saved analysis</b>
+          <span>${esc(state.viewing.finished ? state.viewing.finished.replace("T"," ").slice(0,19)+" UTC" : "")} · ${fmtInt(s.candidate_count)} candidates · guide <code>${esc(s.guide || "")}</code> · ${esc(modeLabel(s.processing_method || s.backend))} · ${fmtSec(s.elapsed_seconds)} · ${esc(s.fasta_name || "")}</span>
+        </div>
+        <button class="btn sm" id="rv-exit">← Back to live results</button>
+        <button class="btn sm primary" onclick="go('reports')">Export report →</button>`;
+      const exit = $("#rv-exit");
+      if (exit) exit.onclick = () => { state.viewing = null; persistViewing(); resetResults(); refreshJob().then(() => { if (state.job && state.job.summary) { loadResults().then(() => { state.resultsLoaded = true; showResultsPanel(); renderResults(); }); } }); };
+    } else {
+      rb.innerHTML = `
+        <span class="db-check">✓</span>
+        <div class="db-text">
+          <b>Analysis complete</b>
+          <span>${fmtInt(s.candidate_count)} candidate${s.candidate_count === 1 ? "" : "s"} ranked · guide <code>${esc(s.guide || "")}</code> · ${esc(modeLabel(s.processing_method || s.backend))} · ${fmtSec(s.elapsed_seconds)} · ${esc(s.fasta_name || "")}</span>
+        </div>
+        <button class="btn sm" onclick="go('reports')">Export report →</button>`;
+    }
   }
   $("#results-panel").style.display = "";
   $("#export-panel").style.display = "";
@@ -795,11 +859,24 @@ function showResultsPanel() {
 }
 
 function renderReports() {
-  const has = !!(state.job && state.job.summary);
+  const has = !!(state.viewing || (state.job && state.job.summary));
   const ep = $("#export-panel");
   const re = $("#reports-empty");
   if (ep) ep.style.display = has ? "" : "none";
   if (re) re.style.display = has ? "none" : "";
+  const q = state.viewing ? `?analysis_id=${encodeURIComponent(state.viewing.id)}` : "";
+  const qi = state.viewing ? `?analysis_id=${encodeURIComponent(state.viewing.id)}&inline=1` : "?inline=1";
+  $("#fmt-csv").href = "/api/reports/csv" + q;
+  $("#fmt-json").href = "/api/reports/json" + q;
+  $("#fmt-html").href = "/api/reports/html" + q;
+  $("#fmt-pdf").href = "/api/reports/pdf" + q;
+  $("#fmt-html-preview").href = "/api/reports/html" + qi;
+  const ctx = $("#reports-context");
+  if (ctx) {
+    ctx.textContent = state.viewing
+      ? `Report source: saved analysis ${state.viewing.id} — the stored candidates and configuration, not a new scan.`
+      : "Report source: the latest completed analysis in this session.";
+  }
 }
 
 function filteredResults() {
@@ -822,8 +899,8 @@ function filteredResults() {
 }
 
 function renderResults() {
-  const s = state.job && state.job.summary;
-  const has = state.results.length > 0 || (state.job && state.job.status === "done" && s);
+  const s = state.viewing ? state.viewing.summary : (state.job && state.job.summary);
+  const has = state.results.length > 0 || state.viewing || (state.job && state.job.status === "done" && s);
   if (!has) {
     $("#res-count").textContent = "No results — run an analysis first.";
     $("#res-table").innerHTML = "";
@@ -864,7 +941,7 @@ async function selectCandidate(rank) {
 async function renderAlignment() {
   if (!state.selectedRank) return;
   try {
-    state.aln = await api(`/api/candidates/${state.selectedRank}/alignment`);
+    state.aln = await api(alignmentEndpoint(state.selectedRank));
   } catch (e) {
     $("#aln-panel").style.display = "none";
     return;
@@ -1165,6 +1242,237 @@ $("#bench-clear").onclick = async () => {
   await api("/api/benchmarks", { method: "DELETE" });
   state.benchmarks = [];
   renderBenchmarks();
+};
+
+/* ---------------- genome library ---------------- */
+const fmtBytes = (n) => {
+  if (n == null) return "—";
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MiB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+  return n + " B";
+};
+
+async function refreshGenomeLibrary() {
+  try {
+    const d = await api("/api/genomes");
+    state.genomes = d.items || [];
+  } catch (_) { state.genomes = []; }
+  renderGenomeLibrary();
+}
+
+function renderGenomeLibrary() {
+  const items = state.genomes || [];
+  const tbody = $("#genome-lib-table");
+  if (!tbody) return;
+  $("#genome-lib-count").textContent = items.length ? `${items.length} file(s)` : "";
+  $("#genome-lib-empty").style.display = items.length ? "none" : "";
+  tbody.innerHTML = items.map((g) => {
+    const st = g.stats || {};
+    return `<tr>
+      <td class="num">${esc(g.name)}${g.loaded ? ' <span class="badge exact" style="margin-left:6px">loaded</span>' : ""}</td>
+      <td class="num">${fmtBytes(g.size_bytes)}</td>
+      <td class="num">${st.record_count != null ? fmtInt(st.record_count) : "—"}</td>
+      <td class="num">${st.total_bases != null ? fmtBases(st.total_bases) : "—"}</td>
+      <td class="num">${st.gc_percent != null ? (+st.gc_percent).toFixed(1) + "%" : "—"}</td>
+      <td class="num">${esc((g.modified || "").replace("T", " ").slice(0, 16))}</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm" data-gl="${esc(g.name)}">Load</button>
+        <button class="btn sm ghost" data-gd="${esc(g.name)}">Delete</button>
+      </td>
+    </tr>`;
+  }).join("");
+  $$("#genome-lib-table [data-gl]").forEach((b) => (b.onclick = () => loadLibraryGenome(b.dataset.gl)));
+  $$("#genome-lib-table [data-gd]").forEach((b) => (b.onclick = async () => {
+    if (!confirm(`Delete ${b.dataset.gd} from the genome library?`)) return;
+    try {
+      const r = await api(`/api/genomes/${encodeURIComponent(b.dataset.gd)}`, { method: "DELETE" });
+      if (r.was_loaded) { state.genome = { loaded: false }; resetResults(); }
+      await refreshGenome(); await refreshGenomeLibrary(); renderDashboard();
+    } catch (e) { alert(e.message); }
+  }));
+}
+
+async function loadLibraryGenome(name) {
+  const err = genomeErrEl();
+  err.innerHTML = `<div class="notice"><span class="spinner"></span> Loading ${esc(name)}…</div>`;
+  try {
+    state.genome = await api(`/api/genomes/${encodeURIComponent(name)}/load`, { method: "POST" });
+    err.innerHTML = "";
+    resetResults();
+    await refreshJob();
+    renderGenomeBar(); renderGenome(); renderWorkspaceChrome(); renderDashboard();
+    initSequenceViewer();
+    await refreshGenomeLibrary();
+  } catch (e2) {
+    err.innerHTML = `<div class="error-box">${esc(e2.message)}</div>`;
+  }
+}
+
+/* ---------------- analysis history (saved analyses) ---------------- */
+async function refreshAnalyses() {
+  try {
+    const d = await api("/api/analyses");
+    state.analyses = d.items || [];
+  } catch (_) { state.analyses = []; }
+  renderAnalyses();
+}
+
+function renderAnalyses() {
+  const items = state.analyses || [];
+  const badge = $("#nav-hist-badge");
+  if (badge) {
+    badge.style.display = items.length ? "" : "none";
+    badge.textContent = items.length > 99 ? "99+" : String(items.length);
+  }
+  const tbody = $("#hist-table");
+  if (!tbody) return;
+  $("#hist-count").textContent = items.length ? `${items.length} saved` : "";
+  $("#hist-empty").style.display = items.length ? "none" : "";
+  tbody.innerHTML = items.map((a) => `
+    <tr>
+      <td class="num">${esc((a.finished || "").replace("T", " ").slice(0, 19))}</td>
+      <td class="seq">${esc(a.guide || "—")}</td>
+      <td>${esc(a.fasta_name || "—")}</td>
+      <td><span class="badge backend">${esc(modeLabel(a.processing_method || a.backend))}</span></td>
+      <td class="num">${fmtInt(a.candidate_count)}</td>
+      <td class="num">${fmtSec(a.elapsed_seconds)}</td>
+      <td class="num">${a.max_mismatches ?? "—"}</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm" data-ho="${esc(a.id)}">Open</button>
+        <button class="btn sm ghost" data-hd="${esc(a.id)}">Delete</button>
+      </td>
+    </tr>`).join("");
+  $$("#hist-table [data-ho]").forEach((b) => (b.onclick = () => openAnalysis(b.dataset.ho)));
+  $$("#hist-table [data-hd]").forEach((b) => (b.onclick = async () => {
+    if (!confirm("Delete this saved analysis? Its report files are not affected.")) return;
+    try {
+      await api(`/api/analyses/${encodeURIComponent(b.dataset.hd)}`, { method: "DELETE" });
+      if (state.viewing && state.viewing.id === b.dataset.hd) { state.viewing = null; persistViewing(); resetResults(); }
+      await refreshAnalyses();
+    } catch (e) { alert(e.message); }
+  }));
+}
+
+async function openAnalysis(id) {
+  try {
+    const meta = await api(`/api/analyses/${encodeURIComponent(id)}`);
+    state.viewing = {
+      id, summary: meta.summary, finished: meta.finished,
+      fasta_name: meta.summary.fasta_name,
+    };
+    persistViewing();
+    state.results = []; state.resultsTotal = 0;
+    state.selectedRank = null; state.aln = null;
+    $("#res-table").innerHTML = "";
+    $("#results-panel").style.display = "";
+    $("#aln-panel").style.display = "none";
+    $("#exec-panel").style.display = "none";
+    $("#export-panel").style.display = "";
+    $("#reports-empty").style.display = "none";
+    $("#rv-empty").style.display = "none";
+    await loadResults();
+    state.resultsLoaded = true;
+    showResultsPanel();
+    renderResults(); renderReports();
+    go("results");
+  } catch (e) {
+    alert("Could not open analysis: " + e.message);
+  }
+}
+window.openAnalysis = openAnalysis;
+$("#hist-refresh") && ($("#hist-refresh").onclick = refreshAnalyses);
+
+/* ---------------- settings ---------------- */
+async function loadSettings() {
+  try {
+    const d = await api("/api/settings");
+    state.settings = d.settings || {};
+  } catch (_) { state.settings = {}; }
+  renderSettings();
+}
+
+function renderSettings() {
+  const s = state.settings || {};
+  const set = (id, v) => { const el = $("#" + id); if (el && v != null) el.value = v; };
+  set("set-backend", s.default_backend || "auto");
+  set("set-pam", s.pam_patterns || "NGG");
+  set("set-mm", s.max_mismatches ?? 0);
+  set("set-chunk", s.chunk_size ?? 1000000);
+  const sp = $("#set-strand-plus"), sm = $("#set-strand-minus"), rp = $("#set-require-pam");
+  if (sp) sp.checked = (s.strands || ["+", "-"]).includes("+");
+  if (sm) sm.checked = (s.strands || ["+", "-"]).includes("-");
+  if (rp) rp.checked = s.require_pam !== false;
+  // GPU/dask options may be unavailable — hide them honestly.
+  const gpu = (state.system && state.system.gpu) || {};
+  const dask = (state.system && state.system.dask) || {};
+  const backendSel = $("#set-backend");
+  if (backendSel) {
+    const opts = [["auto", "Automatic — recommended"], ["cpu", "CPU"]];
+    if (gpu.available) opts.push(["gpu", "GPU — accelerated"]);
+    if (dask.available) opts.push(["dask", "Distributed CPU"]);
+    backendSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
+    backendSel.value = ["auto", "cpu", "gpu", "dask"].includes(s.default_backend) ? s.default_backend : "auto";
+    if (![...backendSel.options].some((o) => o.value === backendSel.value)) backendSel.value = "auto";
+  }
+  const sys = state.system || {};
+  $("#set-system").innerHTML = [
+    ["Version", "GeneWeaver v" + (sys.version || "?")],
+    ["Python", sys.python || "?"],
+    ["Platform", sys.platform || "?"],
+    ["CPU threads", sys.cpu_count ?? "?"],
+    ["Numba JIT", sys.numba || "not installed"],
+    ["GPU", (sys.gpu && sys.gpu.available) ? (sys.gpu.device_name || "available") : "not available"],
+    ["Distributed", (sys.dask && sys.dask.available) ? "available" : "not available"],
+  ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:12.5px">${esc(v)}</div></div>`).join("");
+  $("#set-storage").innerHTML =
+    `Genomes, saved analyses, history, and these settings are stored under<br>` +
+    `<code class="mono-sm" style="word-break:break-all">${esc(sys.data_dir || "~/.geneware")}</code><br>` +
+    `They persist across restarts. Reports are written to the system temp folder.`;
+}
+
+function applySettingsToForms() {
+  const s = state.settings || {};
+  if (!Object.keys(s).length) return;
+  if (s.pam_patterns) $("#pam-input").value = s.pam_patterns;
+  if (s.strands) {
+    $("#strand-plus").checked = s.strands.includes("+");
+    $("#strand-minus").checked = s.strands.includes("-");
+  }
+  if (s.max_mismatches != null) {
+    $("#mm-range").value = s.max_mismatches;
+    $("#mm-val").textContent = s.max_mismatches;
+  }
+  if (s.require_pam != null) $("#require-pam").checked = !!s.require_pam;
+  if (s.default_backend) $("#backend-select").value = s.default_backend;
+  if (s.pam_patterns) $("#bench-pam").value = s.pam_patterns;
+  if (s.max_mismatches != null) $("#bench-mm").value = s.max_mismatches;
+  if (s.chunk_size != null) $("#bench-chunk").value = s.chunk_size;
+  renderConfigHints();
+}
+
+$("#set-save").onclick = async () => {
+  const status = $("#set-status");
+  status.innerHTML = `<span class="spinner"></span> Saving…`;
+  const strands = [$("#set-strand-plus").checked ? "+" : "", $("#set-strand-minus").checked ? "-" : ""].filter(Boolean);
+  try {
+    const d = await api("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        default_backend: $("#set-backend").value,
+        pam_patterns: ($("#set-pam").value || "").trim(),
+        strands,
+        max_mismatches: Math.max(0, Math.min(10, +$("#set-mm").value || 0)),
+        require_pam: $("#set-require-pam").checked,
+        chunk_size: Math.max(1000, +$("#set-chunk").value || 1000000),
+      }),
+    });
+    state.settings = d.settings;
+    applySettingsToForms();
+    status.innerHTML = `<span class="notice" style="border-color:rgba(21,128,61,.4);color:var(--ok);padding:6px 12px;display:inline-block;font-weight:600">✓ Settings saved</span>`;
+  } catch (e) {
+    status.innerHTML = `<span class="error-box" style="padding:6px 12px">${esc(e.message)}</span>`;
+  }
 };
 
 /* ---------------- boot ---------------- */

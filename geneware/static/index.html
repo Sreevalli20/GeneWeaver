@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GeneWeaver — CRISPR Off-Target Workbench</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e7c66'/%3E%3Cpath d='M9 7c4 5 4 13 0 18M23 7c-4 5-4 13 0 18M11.5 10h9M11.5 16h9M11.5 22h9' stroke='white' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 7c4 5 4 13 0 18M23 7c-4 5-4 13 0 18M11.5 10h9M11.5 16h9M11.5 22h9' stroke='white' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -16,9 +16,9 @@
     <div class="brand">
       <div class="brand-mark">
         <svg viewBox="0 0 32 32" width="34" height="34" fill="none">
-          <rect width="32" height="32" rx="8" fill="#0e7c66"/>
-          <path d="M9.5 6.5c4.2 5.2 4.2 13.8 0 19M22.5 6.5c-4.2 5.2-4.2 13.8 0 19" stroke="#eafff8" stroke-width="1.7" stroke-linecap="round"/>
-          <path d="M12 10.5h8M12 16h8M12 21.5h8" stroke="#9fe8d4" stroke-width="1.5" stroke-linecap="round"/>
+          <rect width="32" height="32" rx="8" fill="#4f46e5"/>
+          <path d="M9.5 6.5c4.2 5.2 4.2 13.8 0 19M22.5 6.5c-4.2 5.2-4.2 13.8 0 19" stroke="#eef0ff" stroke-width="1.7" stroke-linecap="round"/>
+          <path d="M12 10.5h8M12 16h8M12 21.5h8" stroke="#c7caff" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
       </div>
       <div class="brand-text">
@@ -33,9 +33,12 @@
       <div class="nav-label">Analysis</div>
       <button class="nav-item" data-view="workspace"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Guide Designer</span><span class="badge" id="nav-job-badge" style="display:none"></span></button>
       <button class="nav-item" data-view="results"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2.4"/></svg><span>Results &amp; Alignment</span></button>
+      <button class="nav-item" data-view="history"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>Analysis History</span><span class="badge" id="nav-hist-badge" style="display:none"></span></button>
       <div class="nav-label">Output</div>
       <button class="nav-item" data-view="reports"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.5-4.5M12 14 7.5 9.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span>Research Reports</span></button>
       <button class="nav-item" data-view="performance"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><span>Performance</span></button>
+      <div class="nav-label">System</div>
+      <button class="nav-item" data-view="settings"><svg class="ico-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h.01a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg><span>Settings</span></button>
     </nav>
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
@@ -59,8 +62,8 @@
         </div>
         <div class="hero-art" aria-hidden="true">
           <svg viewBox="0 0 320 190" fill="none">
-            <path d="M60 10c70 30 70 140 0 170" stroke="#0e7c66" stroke-width="3" stroke-linecap="round" opacity=".85"/>
-            <path d="M260 10c-70 30-70 140 0 170" stroke="#3a6fd8" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+            <path d="M60 10c70 30 70 140 0 170" stroke="#4f46e5" stroke-width="3" stroke-linecap="round" opacity=".85"/>
+            <path d="M260 10c-70 30-70 140 0 170" stroke="#0ea5e9" stroke-width="3" stroke-linecap="round" opacity=".7"/>
             <g stroke="#c8d4cf" stroke-width="2">
               <path d="M96 32h34M92 62h42M90 92h46M92 122h42M96 152h34"/>
             </g>
@@ -143,6 +146,21 @@
         </div>
         <div class="grid cols-4 mt-16" id="genome-stats"></div>
         <div id="genome-view-error" class="mt-16"></div>
+      </div>
+      <div class="panel mt-16">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Genome library <span class="right" id="genome-lib-count"></span></h3>
+          <span class="text-faint" style="font-size:11.5px">Previously uploaded genomes persist on this machine</span>
+        </div>
+        <div class="tbl-wrap mt-16">
+          <table class="tbl"><thead><tr>
+            <th>File</th><th>Size</th><th>Records</th><th>Bases</th><th>GC %</th><th>Uploaded</th><th></th>
+          </tr></thead><tbody id="genome-lib-table"></tbody></table>
+        </div>
+        <div id="genome-lib-empty" class="empty-state mt-16" style="display:none;padding:24px">
+          <div class="big">Library is empty</div>
+          <div>Genomes you upload are stored here so you can reload them in any session.</div>
+        </div>
       </div>
       <div class="panel mt-16">
         <div class="flex-between">
@@ -382,6 +400,37 @@
       </div>
     </section>
 
+    <!-- ============ ANALYSIS HISTORY ============ -->
+    <section class="view" id="view-history">
+      <div class="view-head">
+        <h1>Analysis <span class="accent">History</span></h1>
+        <p>Every completed scan is saved on this machine. Reopen any run to inspect its candidates and alignments, or export its report again.</p>
+      </div>
+      <div class="panel">
+        <div class="flex-between">
+          <h3 style="margin-bottom:0">Saved analyses <span class="right" id="hist-count"></span></h3>
+          <button class="btn sm ghost" id="hist-refresh">↻ Refresh</button>
+        </div>
+        <div class="tbl-wrap mt-16">
+          <table class="tbl"><thead><tr>
+            <th>Finished (UTC)</th><th>Guide</th><th>Genome</th><th>Processing</th>
+            <th>Candidates</th><th>Scan time</th><th>Max MM</th><th></th>
+          </tr></thead><tbody id="hist-table"></tbody></table>
+        </div>
+        <div id="hist-empty" class="empty-state mt-16" style="display:none;padding:28px">
+          <div class="big">No saved analyses yet</div>
+          <div>Completed analyses are stored automatically and listed here.</div>
+          <div class="btn-row" style="justify-content:center;margin-top:16px">
+            <button class="btn primary" onclick="go('workspace')">Run an analysis</button>
+          </div>
+        </div>
+      </div>
+      <div class="notice mt-16" style="font-size:12px">
+        Saved analyses contain the real candidates, scores, and configuration from each run.
+        Reopening one loads its stored results — it does not re-scan the genome.
+      </div>
+    </section>
+
     <!-- ============ RESEARCH REPORTS ============ -->
     <section class="view" id="view-reports">
       <div class="view-head">
@@ -392,13 +441,14 @@
         <h3>Download report</h3>
         <p class="text-dim" style="font-size:13px;margin:-6px 0 16px">Generated from the latest completed analysis only — every ranked candidate with locus, PAM, mismatches, alignment context, and the experimental ranking score.</p>
         <div class="fmt-grid">
-          <a class="fmt-tile" href="/api/reports/csv"><b>CSV</b><span>Spreadsheet-ready candidate table</span><em>⬇ Download</em></a>
-          <a class="fmt-tile" href="/api/reports/json"><b>JSON</b><span>Full structured analysis data</span><em>⬇ Download</em></a>
-          <a class="fmt-tile" href="/api/reports/html"><b>HTML</b><span>Formatted report for sharing</span><em>⬇ Download</em></a>
-          <a class="fmt-tile" href="/api/reports/pdf"><b>PDF</b><span>Publication-ready document</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" id="fmt-csv" href="/api/reports/csv"><b>CSV</b><span>Spreadsheet-ready candidate table</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" id="fmt-json" href="/api/reports/json"><b>JSON</b><span>Full structured analysis data</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" id="fmt-html" href="/api/reports/html"><b>HTML</b><span>Formatted report for sharing</span><em>⬇ Download</em></a>
+          <a class="fmt-tile" id="fmt-pdf" href="/api/reports/pdf"><b>PDF</b><span>Publication-ready document</span><em>⬇ Download</em></a>
         </div>
+        <div class="hint mt-8" id="reports-context" style="font-size:11.5px"></div>
         <div class="btn-row mt-16">
-          <a class="btn sm ghost" href="/api/reports/html?inline=1" target="_blank">Preview HTML report ↗</a>
+          <a class="btn sm ghost" id="fmt-html-preview" href="/api/reports/html?inline=1" target="_blank">Preview HTML report ↗</a>
         </div>
         <div class="hint mt-8" style="font-size:11.5px">Reports contain computationally predicted candidates — not validated biological predictions.</div>
       </div>
@@ -496,6 +546,80 @@
       <div class="notice mt-16" style="font-size:12px">
         Timings are wall-clock measurements taken on this machine during each run; throughput is bases scanned per second.
         Results depend on genome size, processing mode, and system load — compare like-for-like runs only.
+      </div>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section class="view" id="view-settings">
+      <div class="view-head">
+        <h1><span class="accent">Settings</span></h1>
+        <p>Preferences for new analyses and benchmarks. Settings are stored on this machine and applied to the configuration forms.</p>
+      </div>
+      <div class="ws-grid">
+        <div class="ws-main">
+          <div class="panel">
+            <h3>Analysis defaults</h3>
+            <div class="grid cols-2">
+              <div class="field">
+                <label for="set-backend">Default processing mode</label>
+                <select id="set-backend">
+                  <option value="auto">Automatic — recommended</option>
+                  <option value="cpu">CPU</option>
+                  <option value="gpu">GPU — accelerated</option>
+                  <option value="dask">Distributed CPU</option>
+                </select>
+                <div class="hint">GPU and Distributed options are only usable when genuinely detected; Automatic picks the best available backend.</div>
+              </div>
+              <div class="field">
+                <label for="set-pam">Default PAM pattern(s)</label>
+                <input type="text" id="set-pam" class="mono" placeholder="NGG">
+                <div class="hint">IUPAC motif(s) next to the protospacer, comma-separated.</div>
+              </div>
+              <div class="field">
+                <label>Default strands</label>
+                <div class="btn-row">
+                  <label class="check-row"><input type="checkbox" id="set-strand-plus"> Forward (+)</label>
+                  <label class="check-row"><input type="checkbox" id="set-strand-minus"> Reverse (−)</label>
+                </div>
+              </div>
+              <div class="field">
+                <label for="set-mm">Default max mismatches</label>
+                <input type="number" id="set-mm" min="0" max="10" value="0">
+                <div class="hint">0 = perfect matches only.</div>
+              </div>
+              <div class="field">
+                <label class="check-row"><input type="checkbox" id="set-require-pam"> Require compatible PAM by default</label>
+              </div>
+              <div class="field">
+                <label for="set-chunk">Benchmark chunk size (bp)</label>
+                <input type="number" id="set-chunk" min="1000" step="100000" value="1000000">
+                <div class="hint">Used by the Performance benchmark runner.</div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button class="btn primary" id="set-save">Save settings</button>
+              <span id="set-status" class="run-status"></span>
+            </div>
+          </div>
+        </div>
+        <aside class="ws-side">
+          <div class="panel">
+            <h3>System</h3>
+            <div id="set-system"></div>
+          </div>
+          <div class="panel mt-16">
+            <h3>Data storage</h3>
+            <div id="set-storage" class="hint" style="font-size:12.5px;line-height:1.7"></div>
+          </div>
+          <div class="panel mt-16">
+            <h3>About the score</h3>
+            <div class="hint" style="font-size:12.5px;line-height:1.7">
+              Candidate ranking uses the <code>geneware-heuristic-v1</code> experimental score —
+              an internal ordering heuristic, not a validated biological prediction.
+              Predictions require experimental confirmation.
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 

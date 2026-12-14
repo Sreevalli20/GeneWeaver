@@ -13,12 +13,22 @@ Run with::
 from __future__ import annotations
 
 import html
+import importlib.util
 import json
+import sys
 import tempfile
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Streamlit Community Cloud runs this file as a script (``streamlit run
+# geneware/webapp.py``), which puts ``geneware/`` — the script's own
+# directory — on ``sys.path`` instead of the repository root. Only add
+# the repo root when the ``geneware`` package is not already importable,
+# so ``python -m`` / pytest behaviour is unchanged.
+if importlib.util.find_spec("geneware") is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd
 import streamlit as st

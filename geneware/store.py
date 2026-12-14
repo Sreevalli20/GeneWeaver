@@ -52,9 +52,14 @@ def _settings_file() -> Path:
     return data_dir() / "settings.json"
 
 
+def sequence_dir() -> Path:
+    return data_dir() / "sequences"
+
+
 def ensure_dirs() -> None:
     genome_dir().mkdir(parents=True, exist_ok=True)
     analysis_dir().mkdir(parents=True, exist_ok=True)
+    sequence_dir().mkdir(parents=True, exist_ok=True)
 
 
 def safe_filename(name: str) -> str:
@@ -181,14 +186,17 @@ def list_analyses() -> list[dict[str, Any]]:
             payload = json.loads(path.read_text("utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        extra = payload.get("extra") or {}
         out.append({
             "id": payload.get("id", path.stem),
             "finished": payload.get("finished"),
             "guide": payload.get("guide"),
             "backend": payload.get("backend"),
             "processing_method": payload.get("processing_method"),
-            "fasta_name": payload.get("fasta_filename")
+            "fasta_name": extra.get("display_name")
+                or payload.get("fasta_filename")
                 or Path(payload.get("fasta_path", "")).name,
+            "reference": extra.get("reference"),
             "candidate_count": payload.get("candidate_count"),
             "elapsed_seconds": payload.get("elapsed_seconds"),
             "max_mismatches": payload.get("max_mismatches"),
@@ -217,6 +225,96 @@ def delete_analysis(analysis_id: str) -> bool:
         return False
     path.unlink()
     return True
+
+
+# ---------------------------------------------------------------------------
+# DNA sequence analyses — same JSON-payload pattern as saved CRISPR
+# analyses, kept in a separate directory by record kind.
+# ---------------------------------------------------------------------------
+
+def _save_record(directory: Path, prefix: str, payload: dict[str, Any],
+                 keep: int = 200) -> str:
+    """Persist a JSON record; returns its id. Prunes to ``keep`` newest."""
+    directory.mkdir(parents=True, exist_ok=True)
+    record_id = payload.get("id") or time.strftime("%Y%m%d_%H%M%S")
+    base = record_id
+    n = 1
+    while (directory / f"{record_id}.json").exists():
+        n += 1
+        record_id = f"{base}_{n}"
+    payload = dict(payload)
+    payload["id"] = record_id
+    (directory / f"{record_id}.json").write_text(
+        json.dumps(payload, default=str), encoding="utf-8"
+    )
+    # Bound the directory: drop oldest files beyond ``keep``.
+    files = sorted(directory.glob("*.json"),
+                   key=lambda p: p.stat().st_mtime)
+    for old in files[:-keep] if len(files) > keep else []:
+        old.unlink(missing_ok=True)
+    return record_id
+
+
+def _list_records(directory: Path, summarize) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not directory.is_dir():
+        return out
+    for path in directory.glob("*.json"):
+        try:
+            payload = json.loads(path.read_text("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        out.append(summarize(payload))
+    out.sort(key=lambda a: a.get("created") or "", reverse=True)
+    return out
+
+
+def _load_record(directory: Path, record_id: str) -> dict[str, Any] | None:
+    if not _analysis_id_ok(record_id):
+        return None
+    path = directory / f"{record_id}.json"
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _delete_record(directory: Path, record_id: str) -> bool:
+    if not _analysis_id_ok(record_id):
+        return False
+    path = directory / f"{record_id}.json"
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
+
+
+def save_sequence_record(payload: dict[str, Any]) -> str:
+    return _save_record(sequence_dir(), "seq", payload)
+
+
+def list_sequence_records() -> list[dict[str, Any]]:
+    def summarize(p: dict[str, Any]) -> dict[str, Any]:
+        a = p.get("analysis", p)
+        return {
+            "id": p.get("id", ""),
+            "created": p.get("created"),
+            "name": a.get("name"),
+            "length": a.get("length"),
+            "gc_percent": a.get("gc_percent"),
+            "orf_count": a.get("orf_count"),
+        }
+    return _list_records(sequence_dir(), summarize)
+
+
+def load_sequence_record(record_id: str) -> dict[str, Any] | None:
+    return _load_record(sequence_dir(), record_id)
+
+
+def delete_sequence_record(record_id: str) -> bool:
+    return _delete_record(sequence_dir(), record_id)
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,14 @@
-INFO:     Started server process [2336]
-INFO:     Waiting for application startup.
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8501 (Press CTRL+C to quit)
-INFO:     127.0.0.1:60059 - "GET /api/system HTTP/1.1" 200 OK
+Starting GeneWeaver web workspace at http://localhost:8501 …
+The app will open in your browser automatically. Press Ctrl+C to stop.
+C:\Users\Sreevalli\AppData\Roaming\Python\Python314\site-packages\distributed\node.py:187: UserWarning: Port 8787 is already in use.
+Perhaps you already have a cluster running?
+Hosting the HTTP server on port 49974 instead
+  warnings.warn(
+C:\Users\Sreevalli\AppData\Roaming\Python\Python314\site-packages\distributed\node.py:187: UserWarning: Port 8787 is already in use.
+Perhaps you already have a cluster running?
+Hosting the HTTP server on port 60957 instead
+  warnings.warn(
+C:\Users\Sreevalli\AppData\Roaming\Python\Python314\site-packages\distributed\node.py:187: UserWarning: Port 8787 is already in use.
+Perhaps you already have a cluster running?
+Hosting the HTTP server on port 54411 instead
+  warnings.warn(

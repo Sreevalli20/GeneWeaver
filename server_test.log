@@ -1,0 +1,6 @@
+Starting GeneWeaver web workspace at http://localhost:8791 …
+The app will open in your browser automatically. Press Ctrl+C to stop.
+C:\Users\Sreevalli\AppData\Roaming\Python\Python314\site-packages\distributed\node.py:187: UserWarning: Port 8787 is already in use.
+Perhaps you already have a cluster running?
+Hosting the HTTP server on port 54708 instead
+  warnings.warn(

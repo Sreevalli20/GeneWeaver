@@ -52,28 +52,31 @@ plainly.
 ```
 geneware/
   __init__.py      package marker + version
-  __main__.py      `python -m geneware` entry point
+  __main__.py      `python -m geneware` entry point (Streamlit by default)
   fasta.py         FASTA parsing + validation + statistics (BioPython)
   chunking.py      memory-conscious genome chunker with coordinates
   aligner.py       CPU protospacer/PAM scanner — numba-JIT engine with
                    encoded IUPAC table + pure-Python fallback
   scoring.py       experimental off-target ranking score (heuristic-v1)
   alignment_view.py shared real-sequence alignment views for UI/reports
+  guide_design.py  computational guide-candidate suggestions (not validated)
+  analysis_store.py save/restore helpers for persisted analyses
   gpu.py           GPU detection (numba.cuda / cupy) + CUDA kernel path
   dask_engine.py   Dask-distributed chunk processing + worker status
   pipeline.py      unified backend dispatcher + timed benchmarks
   benchmark.py     real timing/throughput/memory measurements
   reports.py       CSV / JSON / HTML / PDF report export
-  app.py           Textual dashboard — 10 functional tabs
+  store.py         on-disk persistence (~/.geneware or GENEWARE_DATA_DIR)
+  webapp.py        Streamlit customer application (single UI)
+  app.py           Textual dashboard — optional terminal interface
   cli.py           argparse CLI (parse/scan/bench/analyze/report/gpu-status)
-  server.py        FastAPI backend + JSON API for the web workspace
-  webapp.py        legacy Streamlit dashboard (`python -m geneware --streamlit`)
-  static/          single-page web workspace (index.html, app.js, styles.css)
-tests/             pytest suite (122 tests)
+  server.py        optional FastAPI backend (not the default UI)
+  static/          legacy SPA assets (not used by the Streamlit app)
+tests/             pytest suite
 data/example.fasta small synthetic demo genome (test fixture)
-data/bench_20mb.fasta 20 Mbp synthetic benchmark genome (3 records,
-                   90 planted guide+PAM hits)
-requirements.txt   pinned dependencies (+ optional GPU notes)
+data/bench_20mb.fasta 20 Mbp synthetic benchmark genome
+requirements.txt   Streamlit Cloud / customer deployment dependencies
+requirements-optional.txt  full local/CLI extras (Dask, GPU, Textual, FastAPI)
 pytest.ini         pytest-asyncio configuration
 ```
 
@@ -268,105 +271,76 @@ dominate; it pays off on larger inputs / more workers. Run
 
 ## Installation
 
+Customer/Streamlit Cloud install (CPU fallback always works; GPU and Dask
+are optional and only used when genuinely detected):
+
 ```bat
-cd C:\Users\Sreevalli\Downloads\geneware
 python -m pip install -r requirements.txt
+```
+
+Full local/CLI install (adds Textual dashboard, optional FastAPI server,
+Dask, numba CPU JIT, and CUDA wheels — install only where supported):
+
+```bat
+python -m pip install -r requirements.txt -r requirements-optional.txt
 ```
 
 ## Usage
 
-### Browser workspace (default)
+### Streamlit application (default)
 
 ```bat
 python -m geneware
+# or directly:
+streamlit run geneware/webapp.py
 ```
 
-Launches the GeneWeaver web workspace — a FastAPI backend
-(`geneware/server.py`) serving a single-page scientific UI
-(`geneware/static/`) — at `http://localhost:8501` (the browser opens
-automatically; pass `--port N` to change it, and the launcher refuses
-to silently attach to a stale process on the same port).
+Launches GeneWeaver at `http://localhost:8501`. Five views cover the
+customer workflow:
 
-Eight views cover the full research workflow:
+1. **Overview** — real aggregate statistics computed only from saved
+   analyses, recent-activity table, candidate-activity chart, and a
+   proper empty state on a fresh install.
+2. **DNA Workspace** — paste DNA directly (live base count, GC%, IUPAC
+   validation) or upload multi-record FASTA and pick a record. Guide
+   entry validates length/alphabet, explains the PAM motif, offers
+   computationally generated guide candidates (clearly labelled as not
+   experimentally validated), and keeps advanced processing settings
+   compact.
+3. **Analysis Results** — real scan metrics (bases scanned, candidate
+   sites, exact vs mismatched, PAM-compatible, duration), genome-position
+   map, mismatch/strand charts, interactive candidate explorer, sequence
+   track, guide-target alignment inspector, score breakdown, and a
+   schematic 3D DNA view labelled as illustrative.
+4. **Reports** — PDF, CSV, and JSON export generated from the real
+   analysis payload. PDFs include settings, summary, strand/mismatch/
+   position charts, candidate table, alignments, performance, and
+   limitations.
+5. **History** — completed scans are persisted under `~/.geneware/`
+   (`analyses/`; override with `GENEWARE_DATA_DIR`), can be reopened in
+   Results, compared, re-exported, or deleted.
 
-1. **Home** — project identity, genome workspace status (records,
-   bases, GC%, base-composition bar, per-record overview), last-analysis
-   card, real backend availability chips, the session's analysis
-   history table, and a "how it works" stepper.
-2. **Genome Workspace** — upload/example/clear controls, aggregate
-   sequence statistics, a paged sequence viewer (up to 10,000 bp
-   windows fetched via `/api/genome/sequence`, prev/next/jump
-   navigation, per-base colouring), and a searchable records table.
-3. **Guide Designer** — the single-screen analysis workflow:
-   **Load Genome → Configure Guide → Analyze → Inspect Results → Export
-   Report**. Drag-and-drop `.fasta`/`.fa`/`.fna` onto either genome
-   panel, use the browse button, load the bundled example, or
-   upload `data/bench_20mb.fasta` (20 Mbp, 3 records, 90 planted hits)
-   for a realistic run; live record count, total bases, GC% and
-   ambiguity stats plus a per-record sequence preview. Guide spacer
-   with live IUPAC/length validation and coloured preview, PAM
-   pattern(s), strand selection, max-mismatch slider, require-PAM
-   toggle, and a live configuration summary; backend
-   (auto/CPU/GPU/Dask) under *Advanced* and only offered when genuinely
-   available. One prominent **Start Analysis** action with live chunk
-   progress, elapsed time and a cooperative **Cancel** button
-   (the scan stops at the next chunk boundary); duplicate runs are
-   rejected.
-4. **Results & Alignment** — completion banner, ranked candidates with
-   score bars, search and strand/type/mismatch/min-score filters,
-   click-row nucleotide-by-nucleotide alignment inspector
-   (match/mismatch/IUPAC-ambiguous highlighting, PAM row, plus-strand
-   context, score breakdown, prev/next navigation), and a measured
-   run-metrics panel (scan/total time, throughput, chunks, peak
-   memory, GPU/Dask detail when present).
-5. **Research Reports** — CSV, JSON, HTML and PDF downloads generated
-   by the real report engine, plus an HTML preview, and the
-   scientific-notation note about the heuristic score.
-6. **Performance** — real backend cards (CPU threads/engine, GPU
-   device/VRAM/CC or the exact unavailability reason, Dask
-   availability), a benchmark runner (`POST /api/benchmark`,
-   background job with chunk progress) for cpu/gpu/dask/auto on the
-   loaded genome, a recorded-run history table with per-row detail
-   expansion (GPU H2D/kernel/D2H/VRAM timings, Dask backend, Python
-   peak memory), and an automatic CPU-vs-GPU comparison card
-   (speedup + candidate-signature consistency) whenever both backends
-   benchmarked the identical workload.
-7. **Analysis History** — every completed scan is persisted under
-   `~/.geneware/analyses/` (override with `GENEWARE_DATA_DIR`). Reopen
-   any run to inspect its stored candidates and alignments, regenerate
-   CSV/JSON/HTML/PDF reports for it, or delete it. History survives
-   restarts (`history.jsonl`).
-8. **Settings** — persisted analysis defaults (processing mode, PAM,
-   strands, mismatch tolerance, require-PAM, benchmark chunk size)
-   applied to the configuration forms, plus real system info and the
-   data-directory location.
+### Streamlit Community Cloud
 
-The Genome Workspace also includes a **genome library**: uploaded
-FASTA files are stored under `~/.geneware/genomes/` with cached
-statistics, so they can be reloaded in any session, inspected, or
-deleted.
-
-Web API (`geneware/server.py`): `/api/system`, `/api/genome`,
-`/api/genome/upload`, `/api/genome/example`, `/api/genome/sequence`,
-`/api/genomes` (+ `/{name}/load`, `DELETE /{name}`),
-`/api/analyze`, `/api/analysis`, `/api/analysis/cancel`, `/api/results`,
-`/api/candidates/{rank}/alignment`, `/api/analyses` (+ `/{id}`,
-`/{id}/results`, `/{id}/alignment`, `DELETE /{id}`),
-`/api/benchmark`, `/api/benchmark/status`, `/api/benchmarks`,
-`/api/history`, `/api/settings` (GET/PUT),
-`/api/reports/{csv,json,html,pdf}` (optional `?analysis_id=` for saved
-runs).
-
-### Legacy Streamlit dashboard (optional)
-
-```bat
-python -m geneware --streamlit
-```
-
-Runs the older Streamlit UI (`geneware/webapp.py`) on the same port
-with the same engine.
+1. Push this repository to GitHub.
+2. In Streamlit Community Cloud choose **New app**, select the repo,
+   `main` branch, and set **Main file path** to `geneware/webapp.py`.
+3. Leave the default Python version (3.11+ is recommended) and start the
+   app. `requirements.txt` installs only the customer dependencies; CPU
+   fallback works without CUDA or Dask.
 
 ### Terminal dashboard (optional)
+
+```bat
+python -m geneware --textual
+```
+
+Workflow: **Genome Files** → Load Genome (or Load Example) →
+**CRISPR Analysis** → enter guide, PAM, mismatches, backend →
+**Analyze** (live chunk progress; **Cancel** stops cooperatively at
+the next chunk) → review in **Alignment Results** → measure in
+**Processing Performance** → check hardware in **CPU/GPU Status** →
+export in **Reports and Exports**.
 
 ```bat
 python -m geneware --textual
@@ -405,7 +379,7 @@ Common options: `--chunk-size`, `--overlap`, `--pam`, `--strand`,
 python -m pytest tests -q
 ```
 
-122 tests cover: FASTA parsing edge cases, chunk boundaries, both
+149 tests cover: FASTA parsing edge cases, chunk boundaries, both
 strands, PAM matching/validation, mismatch and ambiguity positions,
 matched/genomic sequence provenance, exact-vs-near typing, deduplication,
 scoring formula/breakdown/ranking, GPU detection contract + CPU fallback
@@ -425,17 +399,19 @@ candidate coordinates/mismatches/PAM/score, all four report formats,
 CLI `analyze --json`, invalid-input rejection, and a full dashboard
 workflow (load -> overview -> analyze -> results -> cancel no-op).
 
-A browser-level end-to-end check is also provided:
+A browser-level end-to-end check is also provided for the Streamlit app:
 
 ```bat
-python -m geneware          # terminal 1: start the web workspace
-python e2e_test.py          # terminal 2: Playwright UI walkthrough
+python -m streamlit run geneware/webapp.py --server.headless true   # terminal 1
+python e2e_streamlit.py                                          # terminal 2
 ```
 
-`e2e_test.py` drives the real SPA (load example genome, upload
-`test_upload.fasta`, configure and run an analysis, verify results,
-alignment inspector, all four report downloads, invalid-guide
-handling) and saves screenshots to `reports/shots/`.
+`e2e_streamlit.py` drives the real Streamlit UI (Overview, paste-DNA
+workspace, computational guide suggestion + guide fill, real analysis
+run, Results explorer, PDF report button, History reopen, and optional
+FASTA upload smoke check) and saves screenshots to
+`reports/shots_streamlit/`. `e2e_test.py` remains as a legacy check for
+the optional FastAPI/SPA backend and is not the default customer flow.
 
 ## Coordinate & matching conventions
 
@@ -490,3 +466,7 @@ handling) and saves screenshots to `reports/shots/`.
 * `Bio.AlignIO` and compiled BioPython modules can be unusable under a
   WDAC policy (shim covers FASTA needs).
 * Chunk overlap must be ≥ guide length + PAM length (default 64).
+* **Streamlit Community Cloud storage is ephemeral:** History uses the
+  app's local data directory, which resets on redeploy/restart. Export
+  reports promptly for permanent records. Large pasted/FASTA sequences
+  are held in memory; very large genomes may need a streaming parser.

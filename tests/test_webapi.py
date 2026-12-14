@@ -123,8 +123,11 @@ def test_analysis_persists_and_reopens(client):
     assert job["status"] == "done"
 
     analyses = client.get("/api/analyses").json()["items"]
-    assert analyses, "expected at least one saved analysis"
-    aid = analyses[0]["id"]
+    # Other tests may leave inline-sequence runs in the shared store;
+    # pick the genome-backed run for this guide.
+    mine = [a for a in analyses if a.get("guide") == "CCCGGGGNNNNAAAACCCC"]
+    assert mine, "expected at least one saved analysis"
+    aid = mine[0]["id"]
 
     meta = client.get(f"/api/analyses/{aid}").json()
     assert meta["summary"]["candidate_count"] >= 0
@@ -151,9 +154,9 @@ def test_analysis_persists_and_reopens(client):
         assert rr.status_code == 200
         assert ct in rr.headers["content-type"]
 
-    # History entry carries the same id.
+    # History is returned newest-first; the entry for this run is first.
     hist = client.get("/api/history").json()["items"]
-    assert hist[-1]["id"] == aid
+    assert hist[0]["id"] == aid
 
     # Deleting the saved analysis removes it everywhere.
     assert client.delete(f"/api/analyses/{aid}").status_code == 200

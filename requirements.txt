@@ -1,25 +1,9 @@
-# GeneWeaver dependencies (verified on CPython 3.14.6, Windows x64)
+# GeneWeaver — Streamlit Cloud / customer deployment dependencies.
+# CPU fallback is always available; GPU and Dask are optional (see
+# requirements-optional.txt for the full local/CLI feature set).
+streamlit==1.64.0
 biopython==1.88
 numpy==2.5.4
-textual==8.2.8
-streamlit==1.64.0
-# Web workspace backend (python -m geneware default UI)
-fastapi>=0.116
-uvicorn>=0.30
-python-multipart>=0.0.18
+pandas==2.3.3
 reportlab==4.2.5
-pytest==8.3.3
-# Distributed CPU processing (installed: dask 2024.12.1, distributed 2024.12.1)
-dask==2024.12.1
-distributed==2024.12.1
-# Optional-but-recommended GPU backend. Numba JIT-compiles CUDA via
-# LLVM/NVVM (no nvcc needed), but it still needs the CUDA *libraries*
-# (nvvm.dll, nvrtc, cudart, libdevice). The wheels below ship exactly
-# those DLLs; geneware auto-links them into a CUDA_HOME-layout dir under
-# the user cache (see geneware/gpu.py). Safe to install without a GPU.
-# A real CUDA toolkit / CUDA_HOME also works instead of these wheels.
-numba==0.68.1
-nvidia-cuda-nvcc-cu12==12.8.93   # provides nvvm.dll + libdevice
-nvidia-cuda-nvrtc-cu12==12.8.93  # provides nvrtc*.dll
-nvidia-cuda-runtime-cu12==12.8.90 # provides cudart*.dll
-# Alternative GPU backend (unverified on py3.14): pip install cupy-cuda12x
+plotly==7.1.0

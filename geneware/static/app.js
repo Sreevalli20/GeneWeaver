@@ -1,1479 +1,1550 @@
-/* GeneWeaver SPA — single-workflow analysis UI over the FastAPI backend. */
+/* GeneWeaver — customer-facing web app.
+ *
+ * Views: Home (analytics dashboard), Explore DNA (reference library),
+ * Analyze (example or custom sequence), Results, History.
+ * All scanning is performed by the real backend engine via /api/* —
+ * this file only renders and orchestrates. No fabricated metrics.
+ */
 "use strict";
 
-const state = {
-  genome: null,
-  system: null,
-  job: null,
-  results: [],
-  resultsTotal: 0,
-  selectedRank: null,
-  aln: null,
-  pollTimer: null,
-  benchPollTimer: null,
-  runStartMs: null,
-  benchStartMs: null,
-  resultsLoaded: false,
-  history: [],
-  benchmarks: [],
-  gv: { record: null, start: 0, window: 2000 },
-  viewing: null,        // {id, summary, finished} when inspecting a saved analysis
-  analyses: [],         // saved analyses from /api/analyses
-  genomes: [],          // genome library entries
-  settings: null,
-};
+/* ---------------- helpers ---------------- */
 
-const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => [...document.querySelectorAll(sel)];
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
 
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
+  let body = null;
+  try { body = await res.json(); } catch { /* non-JSON */ }
   if (!res.ok) {
-    let detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch (_) {}
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const detail = body && body.detail ? body.detail : `request failed (${res.status})`;
+    const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    err.status = res.status;
+    throw err;
   }
-  return res.status === 204 ? null : res.json();
+  return body;
 }
 
-const fmtInt = (n) => (n ?? 0).toLocaleString("en-US");
-const fmtBases = (n) => {
-  if (n == null) return "—";
-  if (n >= 1e6) return (n / 1e6).toFixed(2) + " Mb";
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + " kb";
-  return fmtInt(n) + " bp";
-};
-const fmtSec = (s) => (s == null ? "—" : s < 1 ? (s * 1000).toFixed(0) + " ms" : s.toFixed(2) + " s");
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-/* Friendly label for internal processing-method strings (e.g. "cpu/sequential"). */
-const MODE_LABELS = {
-  cpu: "CPU", gpu: "GPU", dask: "Distributed CPU", auto: "Automatic",
-  sequential: "sequential", processes: "parallel", threads: "parallel",
-  cuda: "accelerated", numba: "accelerated", distributed: "distributed",
-};
-function modeLabel(m) {
-  if (!m) return "—";
-  return String(m).split("/").map((p) => MODE_LABELS[p] || p).join(" · ");
+function toast(msg, isErr = false) {
+  let el = $("#toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "toast";
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.className = isErr ? "err show" : "show";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.className = isErr ? "err" : ""; }, 3800);
 }
-/* Friendly label for the processing-mode <select> value. */
-function backendLabel(v) {
-  return { auto: "Automatic", cpu: "CPU", gpu: "GPU", dask: "Distributed CPU" }[v] || v;
+
+const IUPAC = "ACGTRYSWKMBDHVN";
+const IUPAC_RE = new RegExp(`^[${IUPAC}acgtryswkmbdhvnUu]+$`);
+const BASE_COLOR = { A: "#16a34a", C: "#2563eb", G: "#d97706", T: "#dc2626", U: "#dc2626" };
+
+function cleanSeq(raw) {
+  return String(raw || "").replace(/\s+/g, "").toUpperCase().replace(/U/g, "T");
+}
+
+function seqIssues(raw) {
+  const compact = String(raw || "").replace(/\s+/g, "");
+  const bad = [...new Set([...compact].filter((c) => !IUPAC_RE.test(c)))].sort();
+  return { compact, bad };
+}
+
+function seqHtml(seq, maxLen) {
+  const text = seq.length > maxLen ? seq.slice(0, maxLen) : seq;
+  const spans = [...text].map((b) =>
+    `<span class="nt" style="color:${BASE_COLOR[b] || "#64748b"}">${esc(b)}</span>`).join("");
+  return `<span class="nt-wrap"><span class="bases">${spans}</span>${seq.length > maxLen ? "…" : ""}</span>`;
+}
+
+function fmtBases(n) {
+  return (n ?? 0).toLocaleString("en-US") + " bases";
+}
+
+function fmtInt(n) {
+  return (n ?? 0).toLocaleString("en-US");
+}
+
+function fmtTime(sec) {
+  if (sec == null) return "—";
+  if (sec < 1) return Math.round(sec * 1000) + " ms";
+  if (sec < 60) return sec.toFixed(2) + " s";
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return `${m}m ${s}s`;
+}
+
+function fmtDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+}
+
+/* ---------------- tiny canvas chart helpers ---------------- */
+
+const CH_COLORS = ["#0f766e", "#2563eb", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#65a30d", "#be185d"];
+
+function setupCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 300;
+  const h = canvas.clientHeight || 180;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+function drawBarChart(canvas, labels, values, colors) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const padL = 30, padB = 26, padT = 10, padR = 8;
+  const max = Math.max(...values, 1);
+  const n = labels.length;
+  const slot = (w - padL - padR) / n;
+  const barW = Math.min(slot * 0.62, 64);
+  ctx.font = "10px Inter, sans-serif";
+  ctx.fillStyle = "#7d8b86";
+  ctx.strokeStyle = "#e2e8e4";
+  ctx.textAlign = "center";
+  // gridlines + y labels
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (h - padT - padB) * (1 - i / 4);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillText(fmtInt(Math.round(max * i / 4)), padL - 6, y + 3);
+  }
+  labels.forEach((lab, i) => {
+    const x = padL + slot * i + slot / 2;
+    const bh = (h - padT - padB) * (values[i] / max);
+    const y = h - padB - bh;
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.beginPath();
+    ctx.roundRect(x - barW / 2, y, barW, Math.max(bh, 2), 4);
+    ctx.fill();
+    ctx.fillStyle = "#45554f";
+    ctx.fillText(lab, x, h - padB + 14);
+    if (values[i] > 0) {
+      ctx.fillStyle = "#14201c";
+      ctx.font = "600 10px Inter, sans-serif";
+      ctx.fillText(fmtInt(values[i]), x, y - 4);
+      ctx.font = "10px Inter, sans-serif";
+    }
+  });
+}
+
+function drawDonut(canvas, segments) {
+  // segments: [{label, value, color}]
+  const { ctx, w, h } = setupCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const total = segments.reduce((a, s) => a + s.value, 0);
+  const cx = w / 2, cy = h / 2, r = Math.min(w, h) / 2 - 26;
+  if (!total) {
+    ctx.fillStyle = "#7d8b86"; ctx.font = "12px Inter, sans-serif";
+    ctx.textAlign = "center"; ctx.fillText("No data yet", cx, cy);
+    return;
+  }
+  let a0 = -Math.PI / 2;
+  for (const s of segments) {
+    const a1 = a0 + (s.value / total) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r, a0, a1);
+    ctx.closePath();
+    ctx.fillStyle = s.color;
+    ctx.fill();
+    a0 = a1;
+  }
+  ctx.beginPath(); ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffffff"; ctx.fill();
+  ctx.fillStyle = "#14201c"; ctx.font = "700 20px Fraunces, serif";
+  ctx.textAlign = "center"; ctx.fillText(fmtInt(total), cx, cy + 2);
+  ctx.fillStyle = "#7d8b86"; ctx.font = "10px Inter, sans-serif";
+  ctx.fillText("total", cx, cy + 18);
+  // legend
+  let lx = 10, ly = h - 8;
+  ctx.font = "10.5px Inter, sans-serif";
+  for (const s of segments) {
+    const txt = `${s.label} ${fmtInt(s.value)}`;
+    const tw = ctx.measureText(txt).width + 22;
+    if (lx + tw > w) { lx = 10; ly -= 15; }
+    ctx.fillStyle = s.color;
+    ctx.fillRect(lx, ly - 8, 9, 9);
+    ctx.fillStyle = "#45554f";
+    ctx.fillText(txt, lx + 13, ly);
+    lx += tw + 8;
+  }
+}
+
+function drawLineChart(canvas, points, label) {
+  // points: [{x (label), y}]
+  const { ctx, w, h } = setupCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const padL = 34, padB = 26, padT = 10, padR = 10;
+  const vals = points.map((p) => p.y);
+  const max = Math.max(...vals, 1);
+  ctx.font = "10px Inter, sans-serif";
+  ctx.strokeStyle = "#e2e8e4";
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (h - padT - padB) * (1 - i / 4);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillStyle = "#7d8b86"; ctx.textAlign = "right";
+    ctx.fillText(fmtInt(Math.round(max * i / 4)), padL - 6, y + 3);
+  }
+  if (points.length < 2) {
+    ctx.fillStyle = "#7d8b86"; ctx.textAlign = "center";
+    ctx.fillText(points.length ? "One analysis so far" : "No analyses yet", w / 2, h / 2);
+    return;
+  }
+  const px = (i) => padL + (w - padL - padR) * (i / (points.length - 1));
+  const py = (v) => padT + (h - padT - padB) * (1 - v / max);
+  // area fill
+  ctx.beginPath();
+  ctx.moveTo(px(0), h - padB);
+  points.forEach((p, i) => ctx.lineTo(px(i), py(p.y)));
+  ctx.lineTo(px(points.length - 1), h - padB);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(15,118,110,.10)"; ctx.fill();
+  // line
+  ctx.beginPath();
+  points.forEach((p, i) => i ? ctx.lineTo(px(i), py(p.y)) : ctx.moveTo(px(i), py(p.y)));
+  ctx.strokeStyle = "#0f766e"; ctx.lineWidth = 2; ctx.stroke();
+  // points + labels
+  ctx.fillStyle = "#0f766e";
+  points.forEach((p, i) => {
+    ctx.beginPath(); ctx.arc(px(i), py(p.y), 3, 0, Math.PI * 2); ctx.fill();
+    if (i === 0 || i === points.length - 1 || i % Math.ceil(points.length / 6) === 0) {
+      ctx.fillStyle = "#7d8b86"; ctx.font = "9.5px Inter, sans-serif"; ctx.textAlign = "center";
+      ctx.fillText(p.x, px(i), h - padB + 13);
+      ctx.fillStyle = "#0f766e";
+    }
+  });
 }
 
 /* ---------------- router ---------------- */
+
+const App = {
+  view: "home",
+  analysisId: null,
+  liveSummary: null,
+  results: null,
+  allItems: [],
+  filters: { strand: "all", mm: "all", pam: "all" },
+  selectedRank: null,
+  helixHome: null,
+  helixDash: null,
+  helixResult: null,
+  helixPreview: null,
+  previewTimer: null,
+  exampleSeq: null,
+  // reference library state
+  references: [],
+  refDetail: null,          // full payload of selected reference
+  refSelectedGuide: null,
+  exSelectedGuide: null,
+  analyzePath: "example",   // example | custom
+  analyzeMode: "paste",     // paste | fasta (custom path)
+  systemInfo: null,
+};
+
 function go(view) {
-  $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
+  App.view = view;
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
   $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
-  if (view === "dashboard") renderDashboard();
-  if (view === "genome") { renderGenome(); initSequenceViewer(); renderSequenceViewer(); refreshGenomeLibrary(); }
+  window.scrollTo({ top: 0 });
+  if (view === "home") loadDashboard();
+  if (view === "library") loadReferences();
+  if (view === "analyze") { ensureExamplePicker(); ensureBackendOptions(); updatePreviewVisibility(); }
   if (view === "results") renderResults();
-  if (view === "history") { refreshAnalyses(); }
-  if (view === "performance") renderPerformance();
-  if (view === "reports") renderReports();
-  if (view === "settings") renderSettings();
-  $("#main").scrollTop = 0;
-}
-$$(".nav-item").forEach((b) => (b.onclick = () => go(b.dataset.view)));
-window.go = go;
-
-/* ---------------- boot ---------------- */
-async function boot() {
-  try { state.system = await api("/api/system"); } catch (_) {}
-  buildBackendOptions();
-  buildBenchBackendOptions();
-  renderSidebarFoot();
-  await refreshGenome();
-  await refreshJob();
-  await refreshHistory();
-  await refreshBenchmarks();
-  await refreshAnalyses();
-  await refreshGenomeLibrary();
-  await loadSettings();
-  applySettingsToForms();
-  restoreViewing();
-  initSequenceViewer();
-  renderDashboard();
-  renderConfigHints();
-  startPolling();
+  if (view === "history") loadHistory();
 }
 
-/* Persist which saved analysis is open so a reload keeps the context. */
-function persistViewing() {
-  try {
-    if (state.viewing) sessionStorage.setItem("gw_viewing", state.viewing.id);
-    else sessionStorage.removeItem("gw_viewing");
-  } catch (_) {}
-}
-async function restoreViewing() {
-  let id = null;
-  try { id = sessionStorage.getItem("gw_viewing"); } catch (_) {}
-  if (!id) return;
-  try {
-    const meta = await api(`/api/analyses/${encodeURIComponent(id)}`);
-    state.viewing = { id, summary: meta.summary, finished: meta.finished, fasta_name: meta.summary.fasta_name };
-    await loadResults();
-    state.resultsLoaded = true;
-    showResultsPanel();
-    renderResults();
-  } catch (_) {
-    try { sessionStorage.removeItem("gw_viewing"); } catch (_) {}
-    state.viewing = null;
-  }
-}
-
-function startPolling() {
-  if (state.pollTimer) return;
-  state.pollTimer = setInterval(async () => {
-    const wasRunning = state.job && state.job.status === "running";
-    await refreshJob();
-    if (state.job && state.job.status === "running") {
-      const badge = $("#nav-job-badge");
-      badge.style.display = "";
-      badge.textContent = "running";
-      badge.style.color = "var(--accent)";
-    } else {
-      $("#nav-job-badge").style.display = "none";
-      if (state.job && state.job.status === "done" && wasRunning) {
-        state.viewing = null; persistViewing();
-        await loadResults();
-        state.resultsLoaded = true;
-        showResultsPanel();
-        renderResults();
-        await refreshHistory();
-        renderDashboard();
-        renderReports();
-        go("results");
-      }
-    }
-  }, 700);
-}
-
-/* ---------------- system ---------------- */
-function renderSidebarFoot() {
-  const s = state.system || {};
-  const g = state.genome || {};
-  const chips = [
-    `GeneWeaver v${s.version || "?"}`,
-    g.loaded ? "Genome loaded" : "No genome loaded",
-    s.cpu_count ? `${s.cpu_count} CPU threads` : null,
-  ].filter(Boolean);
-  $("#sidebar-foot").innerHTML = chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("");
-  const hint = $("#backend-hint");
-  const gpu = s.gpu || {};
-  if (hint && s.gpu) {
-    hint.textContent = gpu.available
-      ? "GPU acceleration is available — 'Automatic' will use it."
-      : "GPU acceleration is not available on this machine — CPU processing will be used.";
-  }
-}
-
-function buildBackendOptions() {
-  const s = state.system || {};
-  const gpu = s.gpu || {};
-  const dask = s.dask || {};
-  const opts = [
-    ["auto", "Automatic — recommended"],
-    ["cpu", "CPU"],
-  ];
-  if (gpu.available) opts.push(["gpu", "GPU — accelerated"]);
-  if (dask.available) opts.push(["dask", "Distributed CPU"]);
-  $("#backend-select").innerHTML = opts
-    .map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
+function targetLabel(a) {
+  const name = a.fasta_name || "";
+  if (a.reference && a.reference.name) return a.reference.name;
+  if (!name || name === "pasted_sequence") return "Pasted sequence";
+  return name;
 }
 
 /* ---------------- dashboard ---------------- */
-async function refreshHistory() {
+
+async function ensureDashHelix() {
+  if (App.helixDash) { App.helixDash.autoRotate = true; return; }
+  const canvas = $("#helix-dash");
+  if (!canvas || !window.GWHelix) return;
+  App.helixDash = window.gwMountHelix(canvas, {});
   try {
-    const d = await api("/api/history");
-    state.history = d.items || [];
-  } catch (_) { state.history = []; }
+    const { items } = await api("/api/references");
+    const r = (items || []).find((x) => x.id === "hbb") || (items || [])[0];
+    if (!r) return;
+    const payload = await api(`/api/references/${encodeURIComponent(r.id)}`);
+    const rec = (payload.records || [])[0];
+    if (rec) {
+      App.helixDash.setDNA(rec.sequence.slice(0, 400), {
+        title: "Reference DNA",
+        subtitle: `${r.name} · ${r.accession} · ${rec.length.toLocaleString()} bp`,
+      });
+      $("#helix-dash-caption").textContent =
+        `Interactive double helix of ${r.name} (${r.accession}) — drag to rotate, scroll to zoom.`;
+    }
+  } catch { /* helix stays empty; dashboard data is what matters */ }
 }
 
-function renderDashboard() {
-  const g = state.genome || { loaded: false };
-  const j = state.job || {};
-  const s = j.summary;
+async function loadDashboard() {
+  ensureDashHelix();
+  const empty = $("#dash-empty"), body = $("#dash-body");
+  try {
+    const d = await api("/api/dashboard");
+    const t = d.totals || {};
+    if (!t.analyses) {
+      empty.hidden = false; body.hidden = true;
+      return;
+    }
+    empty.hidden = true; body.hidden = false;
+    renderDashboard(d);
+  } catch (e) {
+    empty.hidden = false; body.hidden = true;
+    empty.querySelector("p").textContent = "Could not load dashboard data: " + e.message;
+  }
+}
 
-  // Genome card — composition bar + record overview
-  if (!g.loaded) {
-    $("#dash-genome").innerHTML = `
-      <div class="analysis-card" style="text-align:center;padding:34px 20px">
-        <div style="font-family:var(--display);font-size:16px;font-weight:600;color:var(--ink-dim);margin-bottom:6px">No genome loaded</div>
-        <div class="hint" style="margin-bottom:16px">Upload a FASTA file or load the bundled example to begin.</div>
-        <div class="btn-row" style="justify-content:center">
-          <button class="btn sm" onclick="go('genome')">Open Genome Workspace</button>
-          <button class="btn sm primary" onclick="go('workspace')">Use example genome</button>
-        </div>
-      </div>`;
-  } else {
-    const st = g.stats || {};
-    const b = st.base_counts || {};
-    const total = st.total_bases || 1;
-    const order = ["A", "C", "G", "T"];
-    const others = Object.keys(b).filter((k) => !order.includes(k))
-      .reduce((a, k) => a + (b[k] || 0), 0);
-    const segs = [
-      ...order.map((k) => ({ k, n: b[k] || 0 })),
-      { k: "other", n: others },
-    ].filter((s) => s.n > 0);
-    const bar = segs.map((s) => {
-      const pct = (s.n / total) * 100;
-      const cls = s.k === "other" ? "b-N" : "b-" + s.k;
-      const label = s.k === "other" ? "other" : s.k;
-      return `<div class="basebar-i ${cls}" style="width:${pct.toFixed(2)}%" title="${label}: ${pct.toFixed(1)}%"></div>`;
-    }).join("");
-    const legend = segs.map((s) => {
-      const pct = (s.n / total) * 100;
-      const cls = s.k === "other" ? "b-N" : "b-" + s.k;
-      const label = s.k === "other" ? "ambiguous" : s.k;
-      return `<span class="lg"><span class="sw ${cls}" style="background:currentColor"></span>${label} ${pct.toFixed(1)}%</span>`;
-    }).join("");
-    const recs = (g.records || []).slice(0, 5);
-    const maxLen = Math.max(...recs.map((r) => r.length), 1);
-    $("#dash-genome").innerHTML = `
-      <div class="dg-head">
-        <span class="dg-file">${esc(g.filename || "")}</span>
-        <span class="dg-meta">${fmtInt(st.record_count)} records · ${fmtBases(st.total_bases)} · GC ${(st.gc_percent ?? 0).toFixed(1)}%</span>
+function renderDashboard(d) {
+  const t = d.totals;
+  const totalCand = Math.max(t.candidates, 1);
+  const stat = (label, value, sub = "") =>
+    `<div class="stat"><div class="stat-label">${esc(label)}</div>` +
+    `<div class="stat-value">${value}</div>` +
+    (sub ? `<div class="stat-sub">${esc(sub)}</div>` : "") + `</div>`;
+  $("#dash-stats").innerHTML = [
+    stat("Analyses performed", fmtInt(t.analyses), "saved scan records"),
+    stat("DNA bases analyzed", fmtInt(t.bases), "total across all scans"),
+    stat("Candidate sites", fmtInt(t.candidates), "ranked binding sites"),
+    stat("Exact matches", fmtInt(t.exact),
+         `${((100 * t.exact) / totalCand).toFixed(1)}% of candidates`),
+    stat("Mismatched sites", fmtInt(t.near),
+         `${((100 * t.near) / totalCand).toFixed(1)}% of candidates`),
+    stat("Ambiguous-base sites", fmtInt(t.ambiguous), "contain IUPAC bases"),
+  ].join("");
+
+  const strandTot = (d.strand["+"] || 0) + (d.strand["-"] || 0);
+  drawDonut($("#ch-strand"), [
+    { label: "+ forward", value: d.strand["+"] || 0, color: "#0f766e" },
+    { label: "− reverse", value: d.strand["-"] || 0, color: "#7c3aed" },
+  ]);
+  if (!strandTot) $("#ch-strand").getContext("2d") &&
+    drawDonut($("#ch-strand"), [{ label: "none", value: 0, color: "#cbd5e1" }]);
+
+  const mmKeys = Object.keys(d.mismatches || {}).sort((a, b) => +a - +b);
+  drawBarChart($("#ch-mm"),
+    mmKeys.map((k) => k === "6" ? "6+" : `${k} mm`),
+    mmKeys.map((k) => d.mismatches[k]),
+    ["#16a34a", "#65a30d", "#d97706", "#ea580c", "#dc2626", "#b91c1c", "#7f1d1d"]);
+
+  const pamTot = (d.pam.compatible || 0) + (d.pam.incompatible || 0);
+  drawBarChart($("#ch-pam"), ["Compatible", "Incompatible"],
+    [d.pam.compatible || 0, d.pam.incompatible || 0], ["#0891b2", "#dc2626"]);
+  if (!pamTot) drawBarChart($("#ch-pam"), ["Compatible", "Incompatible"], [0, 0], ["#0891b2", "#dc2626"]);
+
+  const tl = (d.timeline || []).map((p, i) => ({
+    x: fmtDate(p.finished).split(",")[0],
+    y: p.candidates,
+  }));
+  $("#ch-trend-hint").textContent = `${tl.length} analysis${tl.length === 1 ? "" : "es"}`;
+  drawLineChart($("#ch-trend"), tl, "candidates");
+
+  // recent activity
+  const rl = $("#dash-recent");
+  rl.innerHTML = "";
+  for (const a of d.recent || []) {
+    const btn = document.createElement("button");
+    btn.className = "recent-item";
+    btn.innerHTML = `
+      <div>
+        <div class="ri-guide">${esc(a.guide || "—")}</div>
+        <div class="ri-meta">${esc(a.target || targetLabel(a))} · ${esc(fmtDate(a.finished))}</div>
       </div>
-      <div class="basebar">${bar}</div>
-      <div class="basebar-legend">${legend}</div>
-      ${recs.length ? `<div class="reclist">${recs.map((r) => `
-        <div class="rec-row">
-          <span class="rid">${esc(r.id)}</span>
-          <span class="rlen">${fmtInt(r.length)} bp</span>
-          <span class="rgc">${(r.gc_percent ?? 0).toFixed(1)}% GC</span>
-          <span class="rec-track"><i style="width:${(r.length / maxLen * 100).toFixed(1)}%"></i></span>
-        </div>`).join("")}</div>` : ""}`;
+      <div class="ri-count">${fmtInt(a.candidate_count)} <small>candidates</small></div>`;
+    btn.onclick = () => openSavedResults(a.id);
+    rl.appendChild(btn);
   }
 
-  // Last analysis card
-  if (s) {
-    $("#dash-last").innerHTML = `
-      <div class="analysis-card">
-        <span class="ac-status">Complete</span>
-        <div class="ac-guide">${esc(s.guide || "")}</div>
-        <div class="ac-sub">${esc(s.fasta_name || "")} · ${modeLabel(s.processing_method || s.backend)}</div>
-        <div class="config-summary">
-          ${[["Candidates", fmtInt(s.candidate_count)],
-             ["Scan time", fmtSec(s.elapsed_seconds)],
-             ["PAM", (s.pam_patterns || []).join(", ") || "—"],
-             ["Strands", (s.strands || []).join(" + ") || "—"],
-          ].map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("")}
+  // DNA sequence overview
+  const tg = $("#dash-targets");
+  tg.innerHTML = "";
+  for (const t2 of (d.targets || []).slice(0, 8)) {
+    const div = document.createElement("div");
+    div.className = "target-row";
+    div.innerHTML = `
+      <div class="tr-name" title="${esc(t2.name)}">${esc(t2.name)}</div>
+      <div class="tr-meta">${t2.length ? fmtInt(t2.length) + " bp" : "—"}${t2.gc_percent != null ? ` · GC ${t2.gc_percent}%` : ""}</div>
+      <div class="tr-count">${t2.analyses}×</div>`;
+    tg.appendChild(div);
+  }
+  if (!(d.targets || []).length) tg.innerHTML = `<div class="empty">No targets yet.</div>`;
+}
+
+/* ---------------- reference library ---------------- */
+
+async function loadReferences() {
+  const grid = $("#ref-grid");
+  try {
+    const { items } = await api("/api/references");
+    App.references = items || [];
+    grid.innerHTML = "";
+    for (const r of App.references) {
+      const card = document.createElement("button");
+      card.className = "ref-card" + (App.refDetail && App.refDetail.id === r.id ? " active" : "");
+      card.innerHTML = `
+        <div class="ref-card-top">
+          <span class="ref-kind">${r.documented_guides ? "Documented guides" : "Reference"}</span>
         </div>
-        <div class="btn-row mt-16">
-          <button class="btn sm primary" onclick="go('results')">View results →</button>
+        <div class="ref-name">${esc(r.name)}</div>
+        <div class="ref-org">${esc(r.organism)}</div>
+        <div class="ref-id">${esc(r.gene_id)} · ${esc(r.accession)}</div>
+        <div class="ref-foot">
+          <span>${esc(r.source)}</span>
+          <span class="ref-open">Open →</span>
+        </div>`;
+      card.onclick = () => selectReference(r.id);
+      grid.appendChild(card);
+    }
+  } catch (e) {
+    grid.innerHTML = `<div class="empty">Could not load reference library: ${esc(e.message)}</div>`;
+  }
+}
+
+async function selectReference(refId) {
+  try {
+    const payload = await api(`/api/references/${encodeURIComponent(refId)}`);
+    App.refDetail = payload;
+    App.refSelectedGuide = null;
+    renderRefDetail();
+    $$(".ref-card").forEach((c) => c.classList.remove("active"));
+    const idx = App.references.findIndex((r) => r.id === refId);
+    if (idx >= 0) $$(".ref-card")[idx].classList.add("active");
+    $("#ref-detail").hidden = false;
+    $("#ref-detail").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (e) {
+    toast("Could not load reference: " + e.message, true);
+  }
+}
+
+function renderRefDetail() {
+  const r = App.refDetail;
+  if (!r) return;
+  $("#refd-title").textContent = r.name;
+  $("#refd-sub").textContent = `${r.organism} · ${r.gene_id} · ${r.accession} · ${r.source}`;
+  $("#refd-desc").textContent = r.description;
+  const rec = (r.records || [])[0];
+  $("#refd-meta").innerHTML = [
+    ["Accession", r.accession],
+    ["Organism", r.organism],
+    ["Gene / locus", r.gene_id],
+    ["Sequence length", rec ? fmtInt(rec.length) + " bp" : "—"],
+    ["Records", (r.records || []).length],
+    ["Source", r.source],
+    ["Documented guides", (r.guides || []).filter((g) => g.kind === "documented").length],
+  ].map(([k, v]) => `<div class="meta-cell"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("");
+
+  $("#refd-seq").innerHTML = rec ? seqHtml(rec.sequence, 320) : "";
+  $("#refd-seqlen").textContent = rec
+    ? `Showing first 320 of ${fmtInt(rec.length)} bp — full sequence is used automatically when you analyze.`
+    : "";
+
+  const gl = $("#refd-guides");
+  gl.innerHTML = "";
+  (r.guides || []).forEach((g, i) => {
+    const lab = document.createElement("label");
+    lab.className = "guide-opt";
+    lab.innerHTML = `
+      <input type="radio" name="refd-guide" value="${i}">
+      <div class="guide-opt-body">
+        <div class="guide-seq mono">${esc(g.guide)} <span class="pam-tag">PAM ${esc(g.pam)}</span> <span class="strand-tag">${g.strand === "-" ? "−" : "+"} strand</span></div>
+        <div class="guide-src">
+          <i class="kind-badge ${g.kind === "documented" ? "kind-doc" : "kind-gen"}">${g.kind === "documented" ? "Documented" : "Generated"}</i>
+          ${esc(g.source)}
         </div>
+        ${g.note ? `<div class="guide-note">${esc(g.note)}</div>` : ""}
       </div>`;
-  } else {
-    $("#dash-last").innerHTML = `<div class="analysis-card"><div class="value small text-faint" style="font-size:13px">No analysis has been run this session.</div></div>`;
+    lab.querySelector("input").onchange = () => { App.refSelectedGuide = g; };
+    gl.appendChild(lab);
+  });
+  // default: first documented guide, else first generated
+  const defIdx = (r.guides || []).findIndex((g) => g.kind === "documented");
+  const pick = defIdx >= 0 ? defIdx : 0;
+  if ((r.guides || [])[pick]) {
+    const inp = gl.querySelector(`input[value="${pick}"]`);
+    if (inp) inp.checked = true;
+    App.refSelectedGuide = r.guides[pick];
   }
-
-  // Processing capabilities
-  const sys = state.system || {};
-  const gpu = sys.gpu || {};
-  const dask = sys.dask || {};
-  const rows = [
-    ["CPU processing", "Optimized genome scan engine", "var(--ok)"],
-    ["GPU acceleration", gpu.available
-      ? `${gpu.device_name || "GPU"} detected`
-      : "Not available — CPU processing will be used", gpu.available ? "var(--ok)" : "var(--text-faint)"],
-    ["Distributed processing", dask.available ? "Available — uses multiple CPU workers" : "Not available", dask.available ? "var(--ok)" : "var(--text-faint)"],
-  ];
-  $("#dash-backends").innerHTML = rows.map(([k, v, c]) => `
-    <div class="stat"><div class="label">${k}</div>
-    <div class="value small" style="font-size:12.5px;color:${c};margin-top:4px">${esc(v)}</div></div>`).join("");
-
-  // History table
-  const items = state.history.slice(0, 10);
-  $("#dash-history-empty").style.display = items.length ? "none" : "";
-  $("#dash-history").innerHTML = items.map((h) => {
-    const m = h.summary || {};
-    return `<tr ${h.id ? `data-hid="${esc(h.id)}" style="cursor:pointer" title="Open saved analysis"` : ""}>
-      <td class="num">${esc((h.finished || "").replace("T", " ").slice(0, 19))}</td>
-      <td>${esc(modeLabel(m.processing_method || m.backend))}</td>
-      <td class="seq">${esc(m.guide || "—")}</td>
-      <td class="num">${fmtInt(m.candidate_count)}</td>
-      <td class="num">${fmtSec(m.elapsed_seconds)}</td>
-      <td>${esc(m.fasta_name || "—")}</td>
-    </tr>`;
-  }).join("");
-  $$("#dash-history tr[data-hid]").forEach((tr) =>
-    (tr.onclick = () => openAnalysis(tr.dataset.hid)));
+  $("#refd-action-note").textContent = "Uses default scan settings (both strands, NGG PAM, ≤2 mismatches) — adjust under Advanced options on the Analyze page.";
 }
 
-/* ---------------- genome ---------------- */
-async function refreshGenome() {
-  try { state.genome = await api("/api/genome"); } catch (_) { state.genome = { loaded: false }; }
-  renderGenomeBar();
-  renderGenome();
-  renderWorkspaceChrome();
+/* ---------------- analyze ---------------- */
+
+let analyzeMode = "paste";
+let pollTimer = null;
+
+function setAnalyzePath(path) {
+  App.analyzePath = path;
+  $$("#an-path .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.path === path));
+  $("#path-example").hidden = path !== "example";
+  $("#path-custom").hidden = path !== "custom";
+  $("#analyze-error").hidden = true;
+  if (path === "example") ensureExamplePicker();
+  if (path === "custom") updatePreviewVisibility();
 }
 
-function colorSeq(seq) {
-  return [...seq].map((c) => {
-    const cls = "ACGT".includes(c) ? "b-" + c : c === "N" ? "b-N" : "";
-    return cls ? `<span class="${cls}">${c}</span>` : c;
-  }).join("");
+function setAnalyzeMode(mode) {
+  analyzeMode = mode;
+  $$("#target-mode .seg-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.mode === mode));
+  $("#mode-paste").hidden = mode !== "paste";
+  $("#mode-fasta").hidden = mode !== "fasta";
+  $("#analyze-error").hidden = true;
+  updatePreviewVisibility();
 }
 
-function renderGenomeBar() {
-  const g = state.genome || { loaded: false };
-  const bar = $("#genome-bar");
-  const nameEl = $("#ws-genome-name");
-  $("#genome-clear").style.display = g.loaded ? "" : "none";
-  if (!g.loaded) {
-    nameEl.textContent = "";
-    bar.innerHTML = `<div class="stat"><div class="value small text-faint">No genome loaded</div>
-      <div class="hint">Upload a FASTA file or load the bundled example to start.</div></div>`;
-    $("#genome-detail").style.display = "none";
-    const dz = $("#dropzone-ws");
-    if (dz) {
-      dz.classList.remove("compact");
-      dz.querySelector(".dz-title").textContent = "Drag & drop a FASTA genome here";
+async function ensureExamplePicker() {
+  const sel = $("#ex-ref");
+  if (sel.options.length && App.refDetail) {
+    // Keep the picker in sync when a reference was chosen in the library.
+    if (App.refDetail.id !== sel.value) {
+      sel.value = App.refDetail.id;
+      renderExamplePicker();
     }
     return;
   }
-  const st = g.stats || {};
-  nameEl.textContent = g.filename || "";
-  const dz = $("#dropzone-ws");
-  if (dz) {
-    dz.classList.toggle("compact", true);
-    dz.querySelector(".dz-title").textContent = "Genome loaded — drop a different FASTA to replace it";
-  }
-  bar.innerHTML = `<div class="grid cols-4">
-    <div class="stat"><div class="label">Records</div><div class="value small">${fmtInt(st.record_count)}</div></div>
-    <div class="stat"><div class="label">Total bases</div><div class="value small">${fmtBases(st.total_bases)}</div></div>
-    <div class="stat"><div class="label">GC content</div><div class="value small">${(st.gc_percent ?? 0).toFixed(1)} %</div></div>
-    <div class="stat"><div class="label">Ambiguous bases</div><div class="value small">${fmtInt(st.ambiguous_count)}</div></div>
-  </div>`;
-  // record preview selector
-  const recs = g.records || [];
-  $("#genome-detail").style.display = recs.length ? "" : "none";
-  $("#rec-select").innerHTML = recs
-    .map((r, i) => `<option value="${i}">${esc(r.id)} — ${fmtInt(r.length)} bp</option>`).join("");
-  showRecordPreview(0);
-  renderSidebarFoot();
-}
-
-function showRecordPreview(idx) {
-  const g = state.genome;
-  const r = g && g.records && g.records[idx];
-  if (!r) { $("#rec-preview").innerHTML = ""; return; }
-  $("#rec-meta").textContent = `${fmtInt(r.length)} bp · GC ${(r.gc_percent ?? 0).toFixed(2)}%${r.preview_truncated ? " · preview truncated" : ""}`;
-  $("#rec-preview").innerHTML = colorSeq(r.preview) + (r.preview_truncated ? "\n…" : "");
-}
-$("#rec-select").addEventListener("change", (e) => showRecordPreview(+e.target.value));
-
-function renderGenome() {
-  const g = state.genome || { loaded: false };
-  const statsEl = $("#genome-stats");
-  if (!g.loaded) {
-    statsEl.innerHTML = `<div class="stat"><div class="label">Status</div><div class="value small text-faint">No genome loaded</div></div>`;
-    $("#rec-table").innerHTML = "";
-    $("#rec-count").textContent = "";
-    $("#genome-file").textContent = "";
-    $("#genome-rec-detail").innerHTML = "";
+  try {
+    if (!App.references.length) {
+      const { items } = await api("/api/references");
+      App.references = items || [];
+    }
+  } catch (e) {
+    $("#ex-ref-info").textContent = "Could not load references: " + e.message;
     return;
   }
-  const st = g.stats || {};
-  const b = st.base_counts || {};
-  statsEl.innerHTML = [
-    ["Records", fmtInt(st.record_count)],
-    ["Total bases", fmtBases(st.total_bases)],
-    ["GC content", (st.gc_percent ?? 0).toFixed(1) + " %"],
-    ["Ambiguous", fmtInt(st.ambiguous_count)],
-    ["A / C / G / T", ["A","C","G","T"].map((k) => fmtInt(b[k] || 0)).join(" / ")],
-  ].map(([l, v]) => `<div class="stat"><div class="label">${l}</div><div class="value small">${v}</div></div>`).join("");
-  $("#genome-file").textContent = g.filename || "";
-  const q = ($("#rec-search").value || "").toLowerCase();
-  const rows = (g.records || []).filter((r) =>
-    !q || r.id.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q));
-  $("#rec-count").textContent = `${rows.length} / ${g.records.length} records`;
-  $("#rec-table").innerHTML = rows.map((r) => `
-    <tr data-id="${esc(r.id)}">
-      <td class="num">${esc(r.id)}</td>
-      <td>${esc(r.description || "—")}</td>
-      <td class="num">${fmtInt(r.length)}</td>
-      <td class="num">${(r.gc_percent ?? 0).toFixed(1)}%</td>
-      <td class="seq" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${colorSeq(r.preview)}${r.preview_truncated ? "…" : ""}</td>
-    </tr>`).join("");
-  $$("#rec-table tr").forEach((tr) => (tr.onclick = () => showGenomeRecord(tr.dataset.id)));
-  if (rows.length) showGenomeRecord(rows[0].id);
-  else $("#genome-rec-detail").innerHTML = "";
+  sel.innerHTML = App.references.map((r) =>
+    `<option value="${esc(r.id)}">${esc(r.name)} — ${esc(r.accession)}</option>`).join("");
+  // Default to HBB (has documented guides) when present.
+  const def = App.references.find((r) => r.id === "hbb") || App.references[0];
+  if (def) sel.value = def.id;
+  sel.onchange = () => loadExampleRef(sel.value);
+  if (def) loadExampleRef(def.id);
 }
 
-function showGenomeRecord(id) {
-  const g = state.genome;
-  if (!g || !g.loaded) return;
-  const r = g.records.find((x) => x.id === id);
+async function loadExampleRef(refId) {
+  try {
+    const payload = await api(`/api/references/${encodeURIComponent(refId)}`);
+    App.refDetail = payload;
+    renderExamplePicker();
+  } catch (e) {
+    $("#ex-ref-info").textContent = "Could not load reference: " + e.message;
+  }
+}
+
+function renderExamplePicker() {
+  const r = App.refDetail;
   if (!r) return;
-  $("#genome-rec-detail").innerHTML = `
-    <div class="flex-between"><h3 style="margin:0">${esc(r.id)} <span class="text-faint" style="font-weight:400">${esc(r.description || "")}</span></h3>
-    <span class="text-faint mono-sm">${fmtInt(r.length)} bp · GC ${(r.gc_percent ?? 0).toFixed(2)}%</span></div>
-    <div class="seq-block mt-8">${colorSeq(r.preview)}${r.preview_truncated ? "\n… (first " + r.preview.length + " bp shown)" : ""}</div>`;
-}
-$("#rec-search").addEventListener("input", renderGenome);
+  const rec = (r.records || [])[0];
+  $("#ex-ref-info").innerHTML = `
+    <div class="ref-picked-meta">
+      <strong>${esc(r.name)}</strong> · ${esc(r.organism)} · ${esc(r.gene_id)} ·
+      accession ${esc(r.accession)} · ${rec ? fmtInt(rec.length) + " bp" : ""} · ${esc(r.source)}
+    </div>`;
+  $("#ex-seq-preview").innerHTML = rec ? seqHtml(rec.sequence, 160) : "";
 
-function genomeErrEl() {
-  const gv = document.querySelector("#view-genome.active #genome-view-error");
-  return gv || $("#genome-error");
+  const gl = $("#ex-guides");
+  gl.innerHTML = "";
+  (r.guides || []).forEach((g, i) => {
+    const lab = document.createElement("label");
+    lab.className = "guide-opt";
+    lab.innerHTML = `
+      <input type="radio" name="ex-guide" value="${i}">
+      <div class="guide-opt-body">
+        <div class="guide-seq mono">${esc(g.guide)} <span class="pam-tag">PAM ${esc(g.pam)}</span> <span class="strand-tag">${g.strand === "-" ? "−" : "+"}</span></div>
+        <div class="guide-src"><i class="kind-badge ${g.kind === "documented" ? "kind-doc" : "kind-gen"}">${g.kind === "documented" ? "Documented" : "Generated"}</i> ${esc(g.source)}</div>
+      </div>`;
+    lab.querySelector("input").onchange = () => { App.exSelectedGuide = g; };
+    gl.appendChild(lab);
+  });
+  const defIdx = (r.guides || []).findIndex((g) => g.kind === "documented");
+  const pick = defIdx >= 0 ? defIdx : 0;
+  if ((r.guides || [])[pick]) {
+    const inp = gl.querySelector(`input[value="${pick}"]`);
+    if (inp) inp.checked = true;
+    App.exSelectedGuide = r.guides[pick];
+  }
+}
+
+function updateSeqMeta() {
+  const raw = $("#seq-input").value;
+  const { compact, bad } = seqIssues(raw);
+  const meta = $("#seq-meta");
+  const err = $("#seq-error");
+  if (!compact) {
+    meta.textContent = "0 bases";
+    meta.className = "field-meta";
+    err.hidden = true;
+    return;
+  }
+  if (bad.length) {
+    meta.textContent = `${compact.length.toLocaleString()} characters`;
+    meta.className = "field-meta bad";
+    err.textContent = `Invalid character(s): ${bad.join(", ")} — expected IUPAC DNA alphabet.`;
+    err.hidden = false;
+    return;
+  }
+  err.hidden = true;
+  if (compact.length > 250000) {
+    meta.textContent = `${fmtBases(compact.length)} — too long for inline scan; use FASTA file mode`;
+    meta.className = "field-meta bad";
+  } else {
+    meta.className = "field-meta ok";
+    meta.textContent = fmtBases(compact.length) +
+      (compact.length > 50000 ? " — large sequence, scan may take a while" : "");
+  }
+  schedulePreview();
+}
+
+function ensurePreviewHelix() {
+  if (App.helixPreview) return App.helixPreview;
+  const canvas = $("#helix-preview");
+  if (!canvas || !window.GWHelix) return null;
+  App.helixPreview = window.gwMountHelix(canvas, {
+    onSelect: (bp) => {
+      const cap = $("#helix-preview-caption");
+      if (!cap) return;
+      cap.textContent = bp
+        ? `Base pair #${bp.index + 1}${bp.plusPos != null ? ` · coordinate ${bp.plusPos + 1}` : ""} — ${bp.top} / ${bp.bottom}`
+        : "Live preview — schematic double-helix model built from your pasted sequence. Drag to rotate, scroll to zoom.";
+    },
+  });
+  return App.helixPreview;
+}
+
+function updatePreviewVisibility() {
+  const wrap = $("#an-preview");
+  if (!wrap) return;
+  const show = App.analyzePath === "custom" && analyzeMode === "paste" &&
+    seqIssues($("#seq-input").value).compact.length > 0;
+  wrap.hidden = !show;
+}
+
+function schedulePreview() {
+  updatePreviewVisibility();
+  clearTimeout(App.previewTimer);
+  App.previewTimer = setTimeout(renderPreview, 350);
+}
+
+function renderPreview() {
+  const v = ensurePreviewHelix();
+  if (!v) return;
+  const { compact, bad } = seqIssues($("#seq-input").value);
+  if (App.analyzePath !== "custom" || analyzeMode !== "paste" || !compact || bad.length || compact.length > 250000) {
+    v.scene = null; v._dirty = true;
+    return;
+  }
+  v.setDNA(compact, {
+    title: "Your sequence",
+    subtitle: `${compact.length.toLocaleString()} bp — first ${Math.min(compact.length, 120)} bp shown · schematic model`,
+  });
+}
+
+function updateGuideMeta() {
+  const { compact, bad } = seqIssues($("#guide-input").value);
+  const meta = $("#guide-meta");
+  const err = $("#guide-error");
+  if (!compact) {
+    meta.textContent = "10–30 bases · IUPAC alphabet · U is read as T";
+    meta.className = "field-meta";
+    err.hidden = true;
+    return;
+  }
+  if (bad.length) {
+    meta.textContent = `${compact.length} bases`;
+    meta.className = "field-meta bad";
+    err.textContent = `Invalid character(s): ${bad.join(", ")}`;
+    err.hidden = false;
+    return;
+  }
+  err.hidden = true;
+  const len = compact.length;
+  if (len < 10 || len > 30) {
+    meta.textContent = `${len} bases — guide must be 10–30 bases`;
+    meta.className = "field-meta bad";
+  } else {
+    meta.textContent = `${len} bases — valid guide`;
+    meta.className = "field-meta ok";
+  }
+}
+
+async function loadReferenceIntoPaste() {
+  const note = $("#reference-note");
+  try {
+    const { items } = await api("/api/references");
+    const r = (items || []).find((x) => x.id === "hbb") || (items || [])[0];
+    if (!r) throw new Error("no references");
+    const payload = await api(`/api/references/${encodeURIComponent(r.id)}`);
+    const rec = (payload.records || [])[0];
+    const guide = (payload.guides || [])[0];
+    if (!rec || !guide) throw new Error("reference incomplete");
+    $("#seq-input").value = rec.sequence;
+    if (!$("#guide-input").value.trim()) $("#guide-input").value = guide.guide;
+    note.textContent = `Loaded ${r.name} (${rec.length.toLocaleString()} bp) with guide ${guide.guide}.`;
+    updateSeqMeta(); updateGuideMeta();
+  } catch (e) {
+    note.textContent = "";
+    toast("Could not load reference: " + e.message, true);
+  }
 }
 
 async function uploadFasta(file) {
-  const err = genomeErrEl();
-  err.innerHTML = `<div class="notice"><span class="spinner"></span> Parsing ${esc(file.name)}…</div>`;
+  const err = $("#fasta-error");
+  const meta = $("#fasta-meta");
+  err.hidden = true;
+  if (!file) return;
+  meta.textContent = "Uploading…";
   const fd = new FormData();
   fd.append("file", file);
   try {
-    state.genome = await api("/api/genome/upload", { method: "POST", body: fd });
-    err.innerHTML = "";
-    resetResults();
-    await refreshJob();
-    renderGenomeBar(); renderGenome(); renderWorkspaceChrome(); renderDashboard();
-    initSequenceViewer();
-  } catch (e2) {
-    err.innerHTML = `<div class="error-box">${esc(e2.message)}</div>`;
+    const g = await api("/api/genome/upload", { method: "POST", body: fd });
+    if (g.loaded) {
+      const s = g.stats || {};
+      meta.textContent = `${g.filename} — ${s.record_count ?? "?"} records, ` +
+        `${(s.total_bases ?? 0).toLocaleString()} bases`;
+      $("#dz-title").textContent = g.filename;
+    }
+  } catch (e) {
+    meta.textContent = "";
+    err.textContent = e.message;
+    err.hidden = false;
+    $("#dz-title").textContent = "Drop a FASTA file here, or click to browse";
   }
 }
 
-async function loadExampleGenome() {
-  const err = genomeErrEl();
-  err.innerHTML = `<div class="notice"><span class="spinner"></span> Loading example genome…</div>`;
+async function ensureBackendOptions() {
+  if (App.systemInfo) return;
   try {
-    state.genome = await api("/api/genome/example", { method: "POST" });
-    err.innerHTML = "";
-    resetResults();
-    await refreshJob();
-    renderGenomeBar(); renderGenome(); renderWorkspaceChrome(); renderDashboard();
-    initSequenceViewer();
-  } catch (e2) {
-    err.innerHTML = `<div class="error-box">${esc(e2.message)}</div>`;
-  }
+    App.systemInfo = await api("/api/system");
+  } catch { App.systemInfo = {}; }
+  const sel = $("#backend-select");
+  if (!sel) return;
+  const opts = [["auto", "Automatic — best available"], ["cpu", "CPU — recommended"]];
+  if (App.systemInfo.dask && App.systemInfo.dask.available)
+    opts.push(["dask", "Parallel CPU (Dask)"]);
+  if (App.systemInfo.gpu && App.systemInfo.gpu.available)
+    opts.push(["gpu", "GPU"]);
+  sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
 }
 
-async function clearGenome() {
-  await api("/api/genome", { method: "DELETE" });
-  state.genome = { loaded: false };
-  resetResults();
-  await refreshJob();
-  renderGenomeBar(); renderGenome(); renderWorkspaceChrome(); renderDashboard();
-  initSequenceViewer();
-}
+function collectOptions() {
+  const guide = cleanSeq($("#guide-input").value);
+  const { compact: gRaw } = seqIssues($("#guide-input").value);
+  if (!gRaw) throw new Error("Enter a guide sequence (10–30 bases).");
+  if (gRaw.length < 10 || gRaw.length > 30)
+    throw new Error(`Guide length ${gRaw.length} is outside the allowed 10–30 bases.`);
+  if (!IUPAC_RE.test(gRaw)) throw new Error("Guide contains invalid characters.");
 
-function bindFileInput(inputSel, errSel) {
-  $(inputSel).onchange = async (e) => {
-    const f = e.target.files[0];
-    e.target.value = "";
-    if (f) await uploadFasta(f);
+  const pamSel = $("#pam-select");
+  const pam = pamSel && pamSel.value === "custom"
+    ? ($("#pam-input").value.trim().toUpperCase().replace(/\s+/g, "") || "NGG")
+    : (pamSel ? pamSel.value : "NGG");
+  if (!pam || !IUPAC_RE.test(pam)) throw new Error("PAM pattern is invalid.");
+
+  const strands = [];
+  if ($("#strand-plus").checked) strands.push("+");
+  if ($("#strand-minus").checked) strands.push("-");
+  if (!strands.length) throw new Error("Select at least one strand.");
+
+  return {
+    guide,
+    pam_patterns: [pam],
+    strands,
+    max_mismatches: parseInt($("#mm-select").value, 10),
+    require_pam: true,
+    backend: $("#backend-select") ? $("#backend-select").value : "auto",
   };
 }
-bindFileInput("#fasta-file");
-bindFileInput("#genome-file-input");
 
-/* Drag & drop FASTA upload — works on both dropzones and anywhere on the page. */
-function bindDropzone(zoneSel) {
-  const zone = $(zoneSel);
-  if (!zone) return;
-  ["dragenter", "dragover"].forEach((ev) =>
-    zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("drag-over"); }));
-  ["dragleave", "drop"].forEach((ev) =>
-    zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove("drag-over"); }));
-  zone.addEventListener("drop", (e) => {
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!f) return;
-    if (!/\.(fasta|fa|fna)$/i.test(f.name)) {
-      genomeErrEl().innerHTML = `<div class="error-box">Unsupported file type — expected .fasta, .fa, or .fna.</div>`;
+function collectExampleOptions() {
+  const r = App.refDetail;
+  const g = App.exSelectedGuide;
+  if (!r || !(r.records || [])[0]) throw new Error("Select a reference sequence first.");
+  if (!g) throw new Error("Select a guide for this reference.");
+  const pamSel = $("#pam-select");
+  const pam = pamSel && pamSel.value === "custom"
+    ? ($("#pam-input").value.trim().toUpperCase().replace(/\s+/g, "") || "NGG")
+    : (pamSel ? pamSel.value : "NGG");
+  const strands = [];
+  if ($("#strand-plus").checked) strands.push("+");
+  if ($("#strand-minus").checked) strands.push("-");
+  if (!strands.length) throw new Error("Select at least one strand.");
+  return {
+    sequence: r.records[0].sequence,
+    name: `${r.name} (${r.accession})`,
+    reference_id: r.id,
+    guide_kind: g.kind,
+    guide: g.guide,
+    pam_patterns: [pam],
+    strands,
+    max_mismatches: parseInt($("#mm-select").value, 10),
+    require_pam: true,
+    backend: $("#backend-select") ? $("#backend-select").value : "auto",
+  };
+}
+
+function showProgress(on) {
+  $("#an-progress").hidden = !on;
+  $("#btn-analyze").disabled = on;
+  if (!on) {
+    $("#an-progress-fill").style.width = "0%";
+    $("#an-progress-text").textContent = "Starting…";
+  }
+}
+
+async function startAnalysis() {
+  const errEl = $("#analyze-error");
+  errEl.hidden = true;
+  let opts;
+  try {
+    opts = App.analyzePath === "example" ? collectExampleOptions() : collectOptions();
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+    return;
+  }
+
+  let path, body;
+  if (App.analyzePath === "example") {
+    path = "/api/analyze/sequence";
+    body = opts;
+  } else if (analyzeMode === "fasta") {
+    path = "/api/analyze";
+    body = opts;
+  } else {
+    const { compact, bad } = seqIssues($("#seq-input").value);
+    if (!compact) {
+      errEl.textContent = "Paste a DNA sequence first.";
+      errEl.hidden = false;
       return;
     }
-    uploadFasta(f);
-  });
-}
-bindDropzone("#dropzone-ws");
-bindDropzone("#dropzone-gv");
-/* Keep drops outside a zone from navigating the browser away. */
-["dragover", "drop"].forEach((ev) =>
-  window.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest(".dropzone")) e.preventDefault(); }));
-
-$("#genome-example").onclick = loadExampleGenome;
-$("#genome-example2").onclick = loadExampleGenome;
-$("#genome-clear").onclick = clearGenome;
-$("#genome-clear2").onclick = clearGenome;
-
-/* ---------------- sequence viewer ---------------- */
-function initSequenceViewer() {
-  const g = state.genome || {};
-  const recs = g.records || [];
-  const wsel = $("#gv-window");
-  if (wsel) wsel.value = String(state.gv.window);
-  $("#gv-rec").innerHTML = recs
-    .map((r, i) => `<option value="${i}">${esc(r.id)} — ${fmtInt(r.length)} bp</option>`).join("");
-  if (recs.length) {
-    state.gv.record = recs[0].id;
-    state.gv.start = 0;
-  } else {
-    state.gv.record = null;
-    state.gv.start = 0;
+    if (bad.length) {
+      errEl.textContent = `Sequence contains invalid character(s): ${bad.join(", ")}`;
+      errEl.hidden = false;
+      return;
+    }
+    if (compact.length > 250000) {
+      errEl.textContent = "Sequence too long for inline scan — use FASTA file mode.";
+      errEl.hidden = false;
+      return;
+    }
+    path = "/api/analyze/sequence";
+    body = { ...opts, sequence: compact };
   }
-  renderSequenceViewer();
-}
 
-async function renderSequenceViewer() {
-  const g = state.genome || {};
-  const seqEl = $("#gv-seq");
-  const metaEl = $("#gv-range");
-  const nameEl = $("#gv-record-name");
-  if (!g.loaded || !state.gv.record) {
-    seqEl.innerHTML = `<span class="text-faint">No genome loaded.</span>`;
-    metaEl.textContent = "";
-    nameEl.textContent = "";
-    return;
-  }
-  const rec = (g.records || []).find((r) => r.id === state.gv.record);
-  const win = state.gv.window;
-  // clamp start to record bounds
-  const maxStart = Math.max(0, (rec ? rec.length : 0) - 1);
-  state.gv.start = Math.max(0, Math.min(state.gv.start, maxStart));
-  const end = Math.min(state.gv.start + win, rec ? rec.length : 0);
+  showProgress(true);
   try {
-    const d = await api(`/api/genome/sequence?record=${encodeURIComponent(state.gv.record)}&start=${state.gv.start}&end=${end}`);
-    seqEl.innerHTML = colorSeq(d.sequence);
-    metaEl.textContent = `${fmtInt(d.start)}–${fmtInt(d.end)} of ${fmtInt(d.length)} bp`;
-    nameEl.textContent = `${d.record}${d.description ? " — " + d.description : ""}`;
-    $("#gv-prev").disabled = d.start <= 0;
-    $("#gv-next").disabled = d.end >= d.length;
-  } catch (e) {
-    seqEl.innerHTML = `<span class="text-faint">${esc(e.message)}</span>`;
-  }
-}
-
-$("#gv-rec").addEventListener("change", (e) => {
-  const recs = (state.genome && state.genome.records) || [];
-  const r = recs[+e.target.value];
-  if (r) { state.gv.record = r.id; state.gv.start = 0; renderSequenceViewer(); }
-});
-$("#gv-window").addEventListener("change", (e) => {
-  state.gv.window = Math.max(100, Math.min(10000, +e.target.value || 2000));
-  renderSequenceViewer();
-});
-async function gvJump() {
-  const v = parseInt($("#gv-jump").value, 10);
-  if (isNaN(v) || v < 0) return;
-  const g = state.genome || {};
-  const rec = (g.records || []).find((r) => r.id === state.gv.record);
-  if (rec) state.gv.start = Math.min(v, Math.max(0, rec.length - 1));
-  await renderSequenceViewer();
-}
-$("#gv-jump-btn").onclick = gvJump;
-$("#gv-jump").addEventListener("keydown", (e) => { if (e.key === "Enter") gvJump(); });
-$("#gv-prev").onclick = () => { state.gv.start = Math.max(0, state.gv.start - state.gv.window); renderSequenceViewer(); };
-$("#gv-next").onclick = async () => {
-  // step forward by the actual window returned (may be < requested at edges)
-  const g = state.genome || {};
-  const rec = (g.records || []).find((r) => r.id === state.gv.record);
-  if (rec) {
-    const d = await api(`/api/genome/sequence?record=${encodeURIComponent(state.gv.record)}&start=${state.gv.start}&end=${state.gv.start + state.gv.window}`);
-    state.gv.start = Math.min(d.end, rec.length - 1);
-  }
-  renderSequenceViewer();
-};
-
-function renderWorkspaceChrome() {
-  const g = state.genome || { loaded: false };
-  $("#ws-empty").style.display = (g.loaded || (state.job && state.job.summary)) ? "none" : "";
-}
-
-/* ---------------- guide config ---------------- */
-const IUPAC_RE = /^[ACGTRYSWKMBDHVNacgtryswkmbdhvn\s]+$/;
-function guideStatus() {
-  const raw = $("#guide-input").value;
-  const g = raw.replace(/\s+/g, "").toUpperCase().replace(/U/g, "T");
-  const hint = $("#guide-hint");
-  const prev = $("#guide-preview");
-  const fail = (msg, color) => {
-    hint.textContent = msg; hint.style.color = color;
-    prev.style.display = "none"; return null;
-  };
-  if (!g) return fail("Guide is empty.", "var(--danger)");
-  if (!IUPAC_RE.test(raw)) return fail("Invalid characters — IUPAC DNA only (ACGTRYSWKMBDHVN).", "var(--danger)");
-  if (g.length < 10 || g.length > 30) return fail(`Length ${g.length} — must be 10–30 nt.`, "var(--warn)");
-  hint.textContent = `Valid guide · ${g.length} nt${g !== raw.trim() ? " (normalised)" : ""}.`;
-  hint.style.color = "var(--ok)";
-  prev.innerHTML = colorSeq(g);
-  prev.style.display = "";
-  return g;
-}
-function renderConfigHints() {
-  guideStatus();
-  const pams = ($("#pam-input").value || "").split(",").map((s) => s.trim()).filter(Boolean);
-  const strands = [$("#strand-plus").checked ? "+" : "", $("#strand-minus").checked ? "-" : ""].filter(Boolean);
-  const cs = $("#config-summary");
-  if (!pams.length && !strands.length) { cs.style.display = "none"; return; }
-  cs.style.display = "";
-  cs.innerHTML = `<div class="flex-between" style="font-size:12px">
-    <span class="k">Configuration</span>
-    <span>PAM <b class="v">${esc(pams.join(", ") || "—")}</b> · strands <b class="v">${esc(strands.join(" + ") || "—")}</b> · max MM <b class="v">${$("#mm-range").value}</b> · require PAM <b class="v">${$("#require-pam").checked ? "yes" : "no"}</b> · mode <b class="v">${esc(backendLabel($("#backend-select").value))}</b></span>
-  </div>`;
-}
-["guide-input", "pam-input", "strand-plus", "strand-minus", "mm-range", "require-pam", "backend-select"]
-  .forEach((id) => $("#" + id).addEventListener("input", renderConfigHints));
-$("#mm-range").addEventListener("input", () => { $("#mm-val").textContent = $("#mm-range").value; renderConfigHints(); });
-$("#cancel-analysis").onclick = async () => {
-  try { await api("/api/analysis/cancel", { method: "POST" }); } catch (_) {}
-};
-
-function collectConfig() {
-  const guide = guideStatus();
-  const pams = ($("#pam-input").value || "").split(",").map((s) => s.trim()).filter(Boolean);
-  const strands = [$("#strand-plus").checked ? "+" : "", $("#strand-minus").checked ? "-" : ""].filter(Boolean);
-  return { guide, pams, strands };
-}
-
-/* ---------------- run analysis ---------------- */
-$("#run-analysis").onclick = async () => {
-  const err = $("#run-error");
-  err.innerHTML = "";
-  const g = state.genome || {};
-  if (!g.loaded) { err.innerHTML = `<div class="error-box">Load a genome first — upload a FASTA or load the example.</div>`; return; }
-  const { guide, pams, strands } = collectConfig();
-  if (!guide) { err.innerHTML = `<div class="error-box">Fix the guide sequence first.</div>`; return; }
-  if (!pams.length) { err.innerHTML = `<div class="error-box">Enter at least one PAM pattern.</div>`; return; }
-  if (!strands.length) { err.innerHTML = `<div class="error-box">Select at least one strand.</div>`; return; }
-  const btn = $("#run-analysis");
-  btn.disabled = true;
-  try {
-    await api("/api/analyze", {
+    await api(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        guide, pam_patterns: pams, strands,
-        max_mismatches: +$("#mm-range").value,
-        require_pam: $("#require-pam").checked,
-        backend: $("#backend-select").value,
-      }),
+      body: JSON.stringify(body),
     });
-    state.runStartMs = Date.now();
-    state.selectedRank = null;
-    state.aln = null;
-    state.viewing = null; persistViewing();
-    resetResults();
+    pollAnalysis();
   } catch (e) {
-    err.innerHTML = `<div class="error-box">${esc(e.message)}</div>`;
-    btn.disabled = false;
-    return;
-  }
-  await refreshJob();
-};
-
-/* ---------------- job polling / live status ---------------- */
-async function refreshJob() {
-  try { state.job = await api("/api/analysis"); } catch (_) { return; }
-  renderRunStatus();
-  // Page reload with a finished analysis: hydrate results once.
-  const j = state.job;
-  if (j && j.status === "done" && j.summary && !state.resultsLoaded) {
-    state.resultsLoaded = true;
-    await loadResults();
-    showResultsPanel();
-    renderResults();
+    showProgress(false);
+    errEl.textContent = e.message;
+    errEl.hidden = false;
   }
 }
 
-function renderRunStatus() {
-  const j = state.job || { status: "idle" };
-  const btn = $("#run-analysis");
-  const statusEl = $("#run-status");
-  const progWrap = $("#run-progress-wrap");
-  const meta = $("#run-meta");
-  const st = j.status;
-
-  btn.disabled = st === "running";
-  $("#cancel-analysis").style.display = st === "running" ? "" : "none";
-
-  if (st === "idle") {
-    statusEl.innerHTML = `<span class="text-faint" style="font-size:12.5px">Ready — press Start Analysis to scan the loaded genome.</span>`;
-    progWrap.style.display = "none"; meta.style.display = "none";
-    $("#run-error").innerHTML = "";
-    return;
-  }
-  if (st === "running") {
-    const pct = j.progress_total ? j.progress_done / j.progress_total : 0;
-    const gg = state.genome || {};
-    const gst = gg.stats || {};
-    const scanInfo = gg.loaded
-      ? ` — ${esc(gg.filename || "genome")} · ${fmtBases(gst.total_bases)} · both strands`
-      : "";
-    statusEl.innerHTML = `<div class="notice" style="padding:12px 16px"><span class="spinner"></span> <b>${esc(j.message || "running")}</b>${scanInfo}</div>`;
-    progWrap.style.display = "";
-    meta.style.display = "flex";
-    $("#run-progress").style.width = Math.max(2, Math.round(pct * 100)) + "%";
-    $("#run-chunks").textContent = j.progress_total ? `${j.progress_done} / ${j.progress_total} chunks` : "";
-    const el = state.runStartMs ? (Date.now() - state.runStartMs) / 1000 : null;
-    $("#run-elapsed").textContent = el != null ? el.toFixed(1) + " s" : "";
-    return;
-  }
-  if (st === "error") {
-    statusEl.innerHTML = "";
-    progWrap.style.display = "none"; meta.style.display = "none";
-    $("#run-error").innerHTML = `<div class="error-box">${esc(j.error || "analysis failed")}</div>`;
-    return;
-  }
-  if (st === "cancelled") {
-    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(217,119,6,.45);color:var(--warn);padding:10px 14px">■ Analysis cancelled — partial results were discarded.</div>`;
-    progWrap.style.display = "none"; meta.style.display = "none";
-    $("#run-error").innerHTML = "";
-    return;
-  }
-  // done
-  progWrap.style.display = "";
-  meta.style.display = "flex";
-  $("#run-progress").style.width = "100%";
-  $("#run-chunks").textContent = "complete";
-  const s = j.summary;
-  if (s) {
-    statusEl.innerHTML = `<div class="notice" style="border-color:rgba(21,128,61,.4);color:var(--ok);padding:10px 14px;font-weight:600">✓ Analysis complete — ${fmtInt(s.candidate_count)} candidates found in ${fmtSec(s.elapsed_seconds)} (${modeLabel(s.processing_method)}).</div>`;
-    $("#run-elapsed").textContent = fmtSec(s.total_seconds != null ? s.total_seconds : s.elapsed_seconds);
-    renderExecPanel(s);
-  } else {
-    statusEl.innerHTML = `<div class="notice" style="padding:10px 14px">Analysis finished.</div>`;
-  }
+function pollAnalysis() {
+  clearTimeout(pollTimer);
+  const tick = async () => {
+    try {
+      const job = await api("/api/analysis");
+      const pct = job.progress_total
+        ? Math.round(100 * job.progress_done / job.progress_total) : 0;
+      $("#an-progress-fill").style.width = Math.max(4, pct) + "%";
+      $("#an-progress-text").textContent =
+        job.status === "running"
+          ? (job.message || "Scanning…")
+          : job.message || job.status;
+      if (job.status === "running") {
+        pollTimer = setTimeout(tick, 500);
+        return;
+      }
+      showProgress(false);
+      if (job.status === "done") {
+        App.analysisId = null;
+        App.liveSummary = job.summary;
+        go("results");
+      } else {
+        const errEl = $("#analyze-error");
+        errEl.textContent = job.error || "Analysis " + job.status;
+        errEl.hidden = false;
+        toast("Analysis failed: " + (job.error || job.status), true);
+      }
+    } catch (e) {
+      showProgress(false);
+      toast("Lost contact with the analysis job: " + e.message, true);
+    }
+  };
+  tick();
 }
 
-/* ---------------- execution metrics (real measured values) ---------------- */
-function renderExecPanel(s) {
-  const panel = $("#exec-panel");
-  if (!panel || !s) return;
-  panel.style.display = "";
-  $("#exec-backend").textContent = modeLabel(s.processing_method || s.backend);
-  const ex = s.extra || {};
-  const st = s.scan_stats || {};
-  const elapsed = s.elapsed_seconds || 0;
-  const bases = st.bases_processed || 0;
-  const throughput = elapsed > 0 && bases > 0 ? Math.round(bases / elapsed) : null;
-  const mem = ex.memory_peak_bytes;
-
-  const items = [
-    ["Scan time (align)", fmtSec(elapsed)],
-    ["Total time", fmtSec(ex.total_seconds)],
-    ["Throughput", throughput != null ? fmtInt(throughput) + " bp/s" : "—"],
-    ["Bases scanned", fmtBases(bases)],
-    ["Windows evaluated", fmtInt(st.windows_evaluated)],
-    ["Chunks scanned", ex.chunks_total != null
-      ? `${fmtInt(st.chunks_scanned)} / ${fmtInt(ex.chunks_total)}`
-      : fmtInt(st.chunks_scanned)],
-    ["Peak memory", mem != null ? (mem / 1048576).toFixed(1) + " MiB" : "n/a"],
-    ["Candidates", fmtInt(s.candidate_count)],
-  ];
-  const gt = ex.gpu_timing;
-  if (gt) {
-    items.push(["GPU transfer / compute / copy",
-      `${fmtSec(gt.h2d_seconds)} / ${fmtSec(gt.kernel_seconds)} / ${fmtSec(gt.d2h_seconds)}`]);
-    if (gt.vram_used_mb != null) items.push(["GPU memory used", gt.vram_used_mb.toFixed(1) + " MiB"]);
-  }
-  if (ex.dask_backend) items.push(["Distributed backend", String(ex.dask_backend)]);
-  if (ex.workers != null) items.push(["Parallel workers", String(ex.workers)]);
-
-  $("#exec-stats").innerHTML = items.map(([k, v]) =>
-    `<div class="stat"><div class="label">${esc(k)}</div><div class="value small mono-sm" style="font-size:14px">${esc(v)}</div></div>`).join("");
-  $("#exec-note").textContent =
-    "All values are measured on this machine during the run. " +
-    "Throughput = bases scanned ÷ scan time.";
+async function cancelAnalysis() {
+  try { await api("/api/analysis/cancel", { method: "POST" }); }
+  catch { /* already finished */ }
 }
 
 /* ---------------- results ---------------- */
-function resultsEndpoint() {
-  return state.viewing
-    ? `/api/analyses/${encodeURIComponent(state.viewing.id)}/results?limit=5000`
-    : "/api/results?limit=5000";
+
+function resultsEndpoints() {
+  if (App.analysisId) {
+    return {
+      summaryUrl: `/api/analyses/${encodeURIComponent(App.analysisId)}`,
+      resultsUrl: `/api/analyses/${encodeURIComponent(App.analysisId)}/results?limit=5000`,
+      alignmentUrl: (rank) => `/api/analyses/${encodeURIComponent(App.analysisId)}/alignment?rank=${rank}`,
+      reportUrl: (fmt) => `/api/reports/${fmt}?analysis_id=${encodeURIComponent(App.analysisId)}`,
+    };
+  }
+  return {
+    summaryUrl: "/api/analysis",
+    resultsUrl: "/api/results?limit=5000",
+    alignmentUrl: (rank) => `/api/candidates/${rank}/alignment`,
+    reportUrl: (fmt) => `/api/reports/${fmt}`,
+  };
 }
-function alignmentEndpoint(rank) {
-  return state.viewing
-    ? `/api/analyses/${encodeURIComponent(state.viewing.id)}/alignment?rank=${rank}`
-    : `/api/candidates/${rank}/alignment`;
+
+async function openSavedResults(id) {
+  App.analysisId = id;
+  App.selectedRank = null;
+  App.results = null;
+  go("results");
 }
 
 async function loadResults() {
+  const ep = resultsEndpoints();
   try {
-    const d = await api(resultsEndpoint());
-    state.results = d.items || [];
-    state.resultsTotal = d.total;
-  } catch (_) { state.results = []; state.resultsTotal = 0; }
-}
-
-function resetResults() {
-  state.viewing = null; persistViewing();
-  state.results = [];
-  state.resultsTotal = 0;
-  state.resultsLoaded = false;
-  state.selectedRank = null;
-  state.aln = null;
-  $("#res-table").innerHTML = "";
-  $("#results-panel").style.display = "none";
-  $("#aln-panel").style.display = "none";
-  $("#exec-panel").style.display = "none";
-  $("#export-panel").style.display = "none";
-  const rv = $("#rv-empty");
-  if (rv) rv.style.display = "";
-  const rb = $("#rv-banner");
-  if (rb) rb.style.display = "none";
-  const re = $("#reports-empty");
-  if (re) re.style.display = "";
-  renderWorkspaceChrome();
-}
-
-function showResultsPanel() {
-  const s = state.viewing ? state.viewing.summary : (state.job && state.job.summary);
-  if (!s) return;
-  const rb = $("#rv-banner");
-  if (rb) {
-    rb.style.display = "";
-    if (state.viewing) {
-      rb.innerHTML = `
-        <span class="db-check">🕘</span>
-        <div class="db-text">
-          <b>Viewing saved analysis</b>
-          <span>${esc(state.viewing.finished ? state.viewing.finished.replace("T"," ").slice(0,19)+" UTC" : "")} · ${fmtInt(s.candidate_count)} candidates · guide <code>${esc(s.guide || "")}</code> · ${esc(modeLabel(s.processing_method || s.backend))} · ${fmtSec(s.elapsed_seconds)} · ${esc(s.fasta_name || "")}</span>
-        </div>
-        <button class="btn sm" id="rv-exit">← Back to live results</button>
-        <button class="btn sm primary" onclick="go('reports')">Export report →</button>`;
-      const exit = $("#rv-exit");
-      if (exit) exit.onclick = () => { state.viewing = null; persistViewing(); resetResults(); refreshJob().then(() => { if (state.job && state.job.summary) { loadResults().then(() => { state.resultsLoaded = true; showResultsPanel(); renderResults(); }); } }); };
-    } else {
-      rb.innerHTML = `
-        <span class="db-check">✓</span>
-        <div class="db-text">
-          <b>Analysis complete</b>
-          <span>${fmtInt(s.candidate_count)} candidate${s.candidate_count === 1 ? "" : "s"} ranked · guide <code>${esc(s.guide || "")}</code> · ${esc(modeLabel(s.processing_method || s.backend))} · ${fmtSec(s.elapsed_seconds)} · ${esc(s.fasta_name || "")}</span>
-        </div>
-        <button class="btn sm" onclick="go('reports')">Export report →</button>`;
+    const [sumRes, resRes] = await Promise.all([
+      api(ep.summaryUrl),
+      api(ep.resultsUrl),
+    ]);
+    const summary = App.analysisId ? sumRes.summary : sumRes.summary;
+    App.liveSummary = summary;
+    App.results = resRes;
+    App.allItems = resRes.items || [];
+    App.filters = { strand: "all", mm: "all", pam: "all" };
+    syncFilterControls();
+    drawResults();
+  } catch (e) {
+    resultsLoadedFor = null;
+    $("#res-body").hidden = true;
+    $("#res-zero").hidden = true;
+    $("#res-empty").hidden = false;
+    if (!App.analysisId) {
+      try {
+        const job = await api("/api/analysis");
+        if (job.status === "running") {
+          $("#res-empty-title").textContent = "Analysis in progress";
+          $("#res-empty-text").textContent =
+            (job.message || "Scanning…") + " — results will appear automatically.";
+          $("#btn-empty-analyze").style.display = "none";
+          setTimeout(() => { if (App.view === "results") renderResults(); }, 1200);
+          return;
+        }
+      } catch { /* fall through */ }
     }
-  }
-  $("#results-panel").style.display = "";
-  $("#export-panel").style.display = "";
-  const rv = $("#rv-empty");
-  if (rv) rv.style.display = "none";
-  const re = $("#reports-empty");
-  if (re) re.style.display = "none";
-  renderExecPanel(s);
-  renderWorkspaceChrome();
-}
-
-function renderReports() {
-  const has = !!(state.viewing || (state.job && state.job.summary));
-  const ep = $("#export-panel");
-  const re = $("#reports-empty");
-  if (ep) ep.style.display = has ? "" : "none";
-  if (re) re.style.display = has ? "none" : "";
-  const q = state.viewing ? `?analysis_id=${encodeURIComponent(state.viewing.id)}` : "";
-  const qi = state.viewing ? `?analysis_id=${encodeURIComponent(state.viewing.id)}&inline=1` : "?inline=1";
-  $("#fmt-csv").href = "/api/reports/csv" + q;
-  $("#fmt-json").href = "/api/reports/json" + q;
-  $("#fmt-html").href = "/api/reports/html" + q;
-  $("#fmt-pdf").href = "/api/reports/pdf" + q;
-  $("#fmt-html-preview").href = "/api/reports/html" + qi;
-  const ctx = $("#reports-context");
-  if (ctx) {
-    ctx.textContent = state.viewing
-      ? `Report source: saved analysis ${state.viewing.id} — the stored candidates and configuration, not a new scan.`
-      : "Report source: the latest completed analysis in this session.";
+    $("#res-empty-title").textContent = "Could not load results";
+    $("#res-empty-text").textContent = e.message;
+    $("#btn-empty-analyze").style.display = "";
   }
 }
 
-function filteredResults() {
-  const q = ($("#res-search").value || "").toLowerCase();
-  const strand = $("#res-strand").value;
-  const type = $("#res-type").value;
-  const mmMax = $("#res-mm").value;
-  const minScore = parseFloat($("#res-minscore").value);
-  return state.results.filter((c) => {
-    if (q) {
-      const hay = `${c.chromosome} ${c.matched_sequence} ${c.genomic_sequence} ${c.pam} ${c.guide}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    if (strand && c.strand !== strand) return false;
-    if (type && c.match_type !== type) return false;
-    if (mmMax !== "" && c.mismatches > +mmMax) return false;
-    if (!isNaN(minScore) && c.score < minScore) return false;
+let resultsLoadedFor = null;
+
+function renderResults() {
+  if (App.view !== "results") return;
+  const key = App.analysisId || "live";
+  if (resultsLoadedFor !== key) {
+    resultsLoadedFor = key;
+    loadResults();
+    return;
+  }
+  drawResults();
+}
+
+function drawResults() {
+  const sum = App.liveSummary;
+  const res = App.results;
+  const empty = $("#res-empty"), body = $("#res-body"), zero = $("#res-zero");
+  $("#btn-empty-analyze").style.display = "";
+  if (!sum || !res) { empty.hidden = false; body.hidden = true; zero.hidden = true; return; }
+
+  const items = App.allItems;
+  const total = res.total || items.length;
+
+  if (total === 0) {
+    // Zero-candidate result: real outcome, explained honestly.
+    empty.hidden = true; body.hidden = true; zero.hidden = false;
+    $("#res-subtitle").textContent =
+      `Guide ${sum.guide} · ${sum.fasta_name || "target"} · scan complete — 0 candidates`;
+    const scan = sum.scan_stats || {};
+    $("#res-zero-text").textContent =
+      `The scan examined ${(scan.bases_processed ?? 0).toLocaleString()} bases ` +
+      `with guide ${sum.guide} (PAM ${(sum.pam_patterns || []).join(", ")}, ` +
+      `up to ${sum.max_mismatches} mismatch${sum.max_mismatches === 1 ? "" : "es"}, ` +
+      `strands ${(sum.strands || []).join(" ")}) and found no compatible protospacer sites. ` +
+      `This is a real negative result — try the suggestions below.`;
+    return;
+  }
+
+  empty.hidden = true; zero.hidden = true; body.hidden = false;
+
+  const targetName = sum.reference && sum.reference.name
+    ? `${sum.reference.name} (${sum.reference.accession || ""})`
+    : (sum.fasta_name === "pasted_sequence" ? "pasted sequence" : sum.fasta_name);
+  $("#res-subtitle").textContent =
+    `Guide ${sum.guide} · ${targetName}` +
+    ` · PAM ${(sum.pam_patterns || []).join(", ")} · strands ${(sum.strands || []).join(" ")}` +
+    ` · up to ${sum.max_mismatches} mismatch${sum.max_mismatches === 1 ? "" : "es"}` +
+    (sum.extra && sum.extra.guide_kind === "generated"
+      ? " · generated guide candidate" : "");
+
+  // ---- stat strip (all values measured by the backend) ----
+  const scan = sum.scan_stats || {};
+  const mmCount = {};
+  let pamOk = 0, pamTotal = 0, shown = items.length;
+  for (const it of items) {
+    const m = Math.min(it.mismatches | 0, 6);
+    mmCount[m] = (mmCount[m] || 0) + 1;
+    if (it.pam != null) { pamTotal++; if (it.pam_compatible) pamOk++; }
+  }
+  const truncated = total > shown;
+  const stat = (label, value, sub = "") =>
+    `<div class="stat"><div class="stat-label">${esc(label)}</div>` +
+    `<div class="stat-value">${value}</div>` +
+    (sub ? `<div class="stat-sub">${esc(sub)}</div>` : "") + `</div>`;
+  const dur = sum.total_seconds != null ? sum.total_seconds : sum.elapsed_seconds;
+  $("#res-stats").innerHTML = [
+    stat("Bases scanned", fmtInt(scan.bases_processed)),
+    stat("Candidates found", fmtInt(total),
+         truncated ? `top ${fmtInt(shown)} shown` : "all ranked matches"),
+    stat("Exact matches", fmtInt(mmCount[0] || 0), "0 mismatches"),
+    stat("With mismatches", fmtInt(total - (mmCount[0] || 0)), "≥ 1 mismatch"),
+    stat("PAM compatible", pamTotal ? `${fmtInt(pamOk)} / ${fmtInt(pamTotal)}` : "—",
+         "of shown candidates"),
+    stat("Scan duration", fmtTime(dur), sum.processing_method || ""),
+  ].join("");
+
+  drawResultCharts(items);
+  drawGenomeMap(sum, items);
+  const filtered = applyFilters(items);
+  drawCandidateList(filtered, total);
+  if (!filtered.length && items.length) {
+    $("#flt-count").textContent = `Showing 0 of ${items.length.toLocaleString()}`;
+    $("#detail-empty").hidden = false;
+    $("#detail-body").hidden = true;
+    App.selectedRank = null;
+    return;
+  }
+  const firstVisible = filtered.length ? filtered[0].rank : null;
+  if (App.selectedRank == null && firstVisible != null) {
+    selectCandidate(firstVisible);
+  } else if (App.selectedRank != null) {
+    drawDetailSelection();
+  } else {
+    $("#detail-empty").hidden = false;
+    $("#detail-body").hidden = true;
+  }
+}
+
+function drawResultCharts(items) {
+  // mismatch distribution (real counts from returned candidates)
+  const mm = {};
+  const strand = { "+": 0, "-": 0 };
+  const pam = { ok: 0, no: 0 };
+  const bins = new Array(20).fill(0);
+  let maxEnd = 1;
+  for (const it of items) {
+    const m = Math.min(it.mismatches | 0, 6);
+    mm[m] = (mm[m] || 0) + 1;
+    if (strand[it.strand] != null) strand[it.strand]++;
+    if (it.pam_compatible) pam.ok++; else pam.no++;
+    maxEnd = Math.max(maxEnd, it.end || 0);
+    const pct = Math.min(99, Math.floor(((it.start || 0) / maxEnd) * 20));
+    bins[pct]++;
+  }
+  const mmKeys = Object.keys(mm).sort((a, b) => +a - +b);
+  drawBarChart($("#rc-mm"),
+    mmKeys.map((k) => k === "6" ? "6+" : `${k} mm`),
+    mmKeys.map((k) => mm[k]),
+    ["#16a34a", "#65a30d", "#d97706", "#ea580c", "#dc2626", "#b91c1c", "#7f1d1d"]);
+  drawDonut($("#rc-strand"), [
+    { label: "+ forward", value: strand["+"], color: "#0f766e" },
+    { label: "− reverse", value: strand["-"], color: "#7c3aed" },
+  ]);
+  drawBarChart($("#rc-pam"), ["PAM compatible", "PAM incompatible"],
+    [pam.ok, pam.no], ["#0891b2", "#dc2626"]);
+  drawBarChart($("#rc-pos"),
+    bins.map((_, i) => `${i * 5}–${(i + 1) * 5}%`),
+    bins, ["#0f766e"]);
+}
+
+/* ---------------- results filters ---------------- */
+
+function applyFilters(items) {
+  const f = App.filters;
+  return (items || []).filter((it) => {
+    if (f.strand !== "all" && it.strand !== f.strand) return false;
+    if (f.mm !== "all" && (it.mismatches | 0) > parseInt(f.mm, 10)) return false;
+    if (f.pam === "ok" && !it.pam_compatible) return false;
+    if (f.pam === "no" && it.pam_compatible) return false;
     return true;
   });
 }
 
-function renderResults() {
-  const s = state.viewing ? state.viewing.summary : (state.job && state.job.summary);
-  const has = state.results.length > 0 || state.viewing || (state.job && state.job.status === "done" && s);
-  if (!has) {
-    $("#res-count").textContent = "No results — run an analysis first.";
-    $("#res-table").innerHTML = "";
+function syncFilterControls() {
+  $("#flt-strand").value = App.filters.strand;
+  $("#flt-mm").value = App.filters.mm;
+  $("#flt-pam").value = App.filters.pam;
+}
+
+function refreshFiltered() {
+  const items = App.allItems || [];
+  const filtered = applyFilters(items);
+  drawCandidateList(filtered, App.results ? App.results.total : items.length);
+  const cnt = $("#flt-count");
+  if (cnt) {
+    cnt.textContent = filtered.length === items.length
+      ? `${items.length.toLocaleString()} candidate${items.length === 1 ? "" : "s"}`
+      : `Showing ${filtered.length.toLocaleString()} of ${items.length.toLocaleString()}`;
+  }
+  if (!filtered.length) {
+    $("#detail-empty").hidden = false;
+    $("#detail-body").hidden = true;
+    App.selectedRank = null;
+  }
+}
+
+/* ---------------- genome overview map ---------------- */
+
+const MM_HEIGHT = { 0: 14, 1: 10, 2: 8 };
+const MAX_MAP_TICKS = 1200;
+
+function drawGenomeMap(sum, items) {
+  const wrap = $("#genome-map");
+  const legend = $("#genome-legend");
+  if (!wrap) return;
+  if (!items || !items.length) {
+    wrap.innerHTML = `<div class="empty">No candidate sites to map.</div>`;
+    if (legend) legend.innerHTML = "";
     return;
   }
-  if (s) $("#res-summary").textContent =
-    `${fmtInt(s.candidate_count)} candidates · guide ${s.guide} · ${modeLabel(s.processing_method)} · ${fmtSec(s.elapsed_seconds)}`;
-  const filtered = filteredResults();
-  $("#res-count").textContent = `${filtered.length} of ${state.resultsTotal} candidates`;
-  $("#res-legend").textContent = "score = geneware-heuristic-v1 (experimental ranking, not a validated prediction)";
-  $("#res-empty").style.display = filtered.length ? "none" : "";
-  $("#res-table").innerHTML = filtered.slice(0, 400).map((c) => `
-    <tr data-rank="${c.rank}" class="${state.selectedRank === c.rank ? "selected" : ""}">
-      <td class="num">${c.rank}</td>
-      <td><div class="score-cell"><div class="score-bar"><i style="width:${Math.max(0, Math.min(100, c.score))}%"></i></div><span class="score-num">${c.score.toFixed(0)}</span></div></td>
-      <td class="num">${esc(c.chromosome)}</td>
-      <td class="num">${fmtInt(c.start)}–${fmtInt(c.end)}</td>
-      <td><span class="badge ${c.strand === "+" ? "strand-plus" : "strand-minus"}">${c.strand === "+" ? "+" : "−"}</span></td>
-      <td class="num">${c.mismatches}</td>
-      <td class="seq">${esc(c.pam)} <span class="${c.pam_compatible ? "pam-ok" : "pam-bad"}" style="font-size:10px">${c.pam_compatible ? "✓" : "✗"}</span></td>
-      <td><span class="badge ${c.match_type}">${c.match_type}</span></td>
-      <td class="seq">${colorSeq(c.matched_sequence)}</td>
-    </tr>`).join("");
-  $$("#res-table tr").forEach((tr) => (tr.onclick = () => selectCandidate(+tr.dataset.rank)));
+
+  const lenById = {};
+  const perRecord = ((sum.sequence_stats || {}).per_record) || [];
+  for (const r of perRecord) {
+    if (r && r.id != null) lenById[String(r.id)] = r.length;
+  }
+
+  const groups = new Map();
+  const rankByKey = new Map();
+  for (const it of items) {
+    const key = `${it.chromosome}|${it.start}|${it.end}|${it.strand}`;
+    rankByKey.set(key, it.rank);
+    if (!groups.has(it.chromosome)) groups.set(it.chromosome, []);
+    groups.get(it.chromosome).push(it);
+  }
+
+  const order = perRecord.map((r) => String(r.id)).filter((id) => groups.has(id));
+  for (const id of groups.keys()) if (!order.includes(id)) order.push(id);
+  const shown = order.slice(0, 15);
+  const hiddenCount = order.length - shown.length;
+
+  let html = "";
+  for (const id of shown) {
+    const cands = groups.get(id);
+    const len = lenById[id] || Math.max(...cands.map((c) => c.end)) || 1;
+    const exactLen = !!lenById[id];
+    html += `<div class="gm-row">
+      <div class="gm-label" title="${esc(id)}">
+        <span class="gm-id">${esc(id)}</span>
+        <span class="gm-len">${exactLen ? len.toLocaleString() + " bp" : "≥ " + len.toLocaleString() + " bp"}</span>
+      </div>
+      <div class="gm-track" data-chrom="${esc(id)}" data-len="${len}">`;
+    const ticks = cands.length > MAX_MAP_TICKS ? cands.slice(0, MAX_MAP_TICKS) : cands;
+    for (const it of ticks) {
+      const mid = (it.start + it.end) / 2;
+      const pct = Math.max(0, Math.min(100, (mid / len) * 100));
+      const h = MM_HEIGHT[Math.min(it.mismatches | 0, 2)] || 6;
+      const cls = `gm-tick ${it.strand === "-" ? "minus" : "plus"}` +
+        (it.mismatches === 0 ? " exact" : "");
+      html += `<div class="${cls}" data-key="${esc(it.chromosome)}|${it.start}|${it.end}|${it.strand}"
+        style="left:${pct.toFixed(3)}%;height:${h}px"
+        title="#${it.rank} · ${it.chromosome}:${it.start}–${it.end} · ${it.strand === "-" ? "reverse" : "forward"} · ${it.mismatches} mm${it.pam_compatible ? "" : " · PAM incompatible"}"></div>`;
+    }
+    if (cands.length > MAX_MAP_TICKS) {
+      html += `<div class="gm-note">+${(cands.length - MAX_MAP_TICKS).toLocaleString()} more sites not drawn</div>`;
+    }
+    html += `</div></div>`;
+  }
+  if (hiddenCount > 0) {
+    html += `<div class="gm-more">…and ${hiddenCount.toLocaleString()} more record${hiddenCount === 1 ? "" : "s"} with candidates</div>`;
+  }
+  wrap.innerHTML = html;
+
+  wrap.querySelectorAll(".gm-tick").forEach((el) => {
+    el.onclick = () => {
+      const rank = rankByKey.get(el.dataset.key);
+      if (rank != null) selectCandidate(rank);
+    };
+  });
+
+  if (legend) {
+    legend.innerHTML = `
+      <span class="lg"><i class="sw plus"></i>+ forward</span>
+      <span class="lg"><i class="sw minus"></i>− reverse</span>
+      <span class="lg"><i class="sw exact"></i>exact (0 mm)</span>
+      <span class="lg-hint">${items.length.toLocaleString()} sites · click a tick to inspect</span>`;
+  }
 }
-["res-search", "res-strand", "res-type", "res-mm", "res-minscore"].forEach((id) => {
-  $("#" + id).addEventListener("input", renderResults);
-});
+
+function mmBadge(m) {
+  const cls = m === 0 ? "badge-mm0" : m === 1 ? "badge-mm1" : "badge-mm2";
+  return `<span class="badge ${cls}">${m} mm</span>`;
+}
+
+function drawCandidateList(items, total) {
+  const list = $("#cand-list");
+  list.innerHTML = "";
+  if (!items.length) {
+    list.innerHTML = `<div class="empty" style="padding:30px">No candidate matches met the criteria.</div>`;
+    return;
+  }
+  for (const it of items) {
+    const div = document.createElement("div");
+    div.className = "cand-item" + (it.rank === App.selectedRank ? " active" : "");
+    div.dataset.rank = it.rank;
+    div.innerHTML = `
+      <div class="cand-rank">#${it.rank}</div>
+      <div>
+        <div class="cand-name">${esc(it.chromosome)}:${it.start.toLocaleString()}–${it.end.toLocaleString()}
+          <span class="badge badge-strand">${it.strand === "-" ? "−" : "+"}</span>
+          ${mmBadge(it.mismatches)}
+          ${it.pam ? `<span class="badge ${it.pam_compatible ? "badge-pam-ok" : "badge-pam-no"}" title="PAM ${esc(it.pam)}">PAM ${esc(it.pam)}</span>` : ""}
+        </div>
+        <div class="cand-sub">${esc(it.match_type === "exact" ? "exact match" : "near match")} · guide ${esc(it.guide || "")}</div>
+      </div>
+      <div class="cand-score">
+        <div class="score-num">${(it.score ?? 0).toFixed(0)}</div>
+        <div class="score-lab">score</div>
+      </div>`;
+    div.onclick = () => selectCandidate(it.rank);
+    list.appendChild(div);
+  }
+  if (total > items.length) {
+    const more = document.createElement("div");
+    more.className = "cand-more";
+    more.textContent = `Showing top ${items.length.toLocaleString()} of ${total.toLocaleString()} candidates`;
+    list.appendChild(more);
+  }
+}
 
 async function selectCandidate(rank) {
-  state.selectedRank = rank;
-  renderResults();
-  await renderAlignment();
-  $("#aln-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-
-/* ---------------- alignment inspector ---------------- */
-async function renderAlignment() {
-  if (!state.selectedRank) return;
+  App.selectedRank = rank;
+  $$(".cand-item").forEach((el) => {
+    el.classList.toggle("active", parseInt(el.dataset.rank, 10) === rank);
+  });
+  const ep = resultsEndpoints();
   try {
-    state.aln = await api(alignmentEndpoint(state.selectedRank));
+    const aln = await api(ep.alignmentUrl(rank));
+    drawDetail(aln);
   } catch (e) {
-    $("#aln-panel").style.display = "none";
-    return;
+    toast("Could not load alignment: " + e.message, true);
   }
-  const a = state.aln;
-  $("#aln-panel").style.display = "";
-  $("#aln-rank").textContent = `Candidate #${a.rank}`;
-  const st = $("#aln-strand");
-  st.textContent = a.strand === "+" ? "+ forward strand" : "− reverse strand";
-  st.className = "badge " + (a.strand === "+" ? "strand-plus" : "strand-minus");
-  const tp = $("#aln-type");
-  tp.textContent = a.match_type;
-  tp.className = "badge " + a.match_type;
-  tp.style.marginLeft = "8px";
-
-  const metas = [
-    ["Locus", `${a.chromosome}:${fmtInt(a.start)}–${fmtInt(a.end)}`],
-    ["PAM", `${a.pam} (${a.pam_compatible ? "compatible" : "incompatible"})`],
-    ["Mismatches", `${a.mismatches} @ ${a.mismatch_positions.join(", ") || "—"}`],
-    ["Score", `${a.score.toFixed(1)} / 100`],
-    ["Ambiguous", a.ambiguous_positions.join(", ") || "none"],
-    ["Guide", a.guide],
-    ["PAM footprint (plus)", `${a.pam_start}–${a.pam_end}`],
-    ["Strand", a.strand === "+" ? "forward" : "reverse"],
-  ];
-  $("#aln-meta").innerHTML = metas.map(([k, v]) =>
-    `<div class="stat"><div class="label">${k}</div><div class="value small mono-sm" style="font-size:13px">${esc(v)}</div></div>`).join("");
-
-  renderAlignmentGrid(a);
-  $("#aln-context").innerHTML = a.plus_context ? colorSeq(a.plus_context) : "—";
-  const b = a.score_breakdown || {};
-  const rows = [
-    ["Start score", "100.0"],
-    ["Mismatches", `−${(b.mismatch_penalty ?? 0).toFixed(1)} (${b.mismatches ?? 0})`],
-    ["Seed-region penalty", `−${(b.seed_penalty ?? 0).toFixed(1)} (${b.seed_mismatches ?? 0})`],
-    ["PAM penalty", `−${(b.pam_penalty ?? 0).toFixed(1)}`],
-    ["Ambiguity penalty", `−${(b.ambiguity_penalty ?? 0).toFixed(1)}`],
-    ["Final score", (b.score ?? a.score).toFixed(1), true],
-  ];
-  $("#aln-breakdown").innerHTML = rows.map(([k, v, t]) =>
-    `<div class="brow${t ? " total" : ""}"><span>${k}</span><span class="${t ? "" : "pen"}">${v}</span></div>`).join("");
-
-  const filtered = filteredResults();
-  const idx = filtered.findIndex((c) => c.rank === a.rank);
-  $("#aln-prev").disabled = idx <= 0;
-  $("#aln-next").disabled = idx < 0 || idx >= filtered.length - 1;
-  $("#aln-prev").onclick = () => idx > 0 && selectCandidate(filtered[idx - 1].rank);
-  $("#aln-next").onclick = () => idx >= 0 && idx < filtered.length - 1 && selectCandidate(filtered[idx + 1].rank);
 }
 
-function renderAlignmentGrid(a) {
-  const segs = a.segments || [];
-  const pamLen = a.pam ? a.pam.length : 0;
-  const L = segs.length;
-  const grid = $("#aln-grid");
+function drawDetailSelection() {
+  if (App.selectedRank == null) return;
+  selectCandidate(App.selectedRank);
+}
 
-  const ruler = segs.map((s) => `<span class="nt">${(s.position + 1) % 10 === 0 ? (s.position + 1) / 10 : "·"}</span>`).join("");
-  const guide = segs.map((s) => `<span class="nt">${esc(s.guide)}</span>`).join("");
-  const match = segs.map((s) => `<span class="nt ${s.kind}">${esc(s.matched)}</span>`).join("");
+function baseClass(kind, base) {
+  const b = (base || "").toUpperCase();
+  if (kind === "mismatch") return "mismatch";
+  if (kind === "ambiguous") return "ambiguous";
+  return "match " + ("acgt".includes(b) ? b : "n");
+}
 
-  let pamCells = "";
-  for (let i = 0; i < L + pamLen; i++) {
-    const pi = i - L;
-    if (pi >= 0) {
-      const ch = a.pam_sequence ? a.pam_sequence[pi] : "";
-      pamCells += `<span class="nt ${pi < pamLen ? "" : "gap"}">${pi < pamLen ? esc(ch || "·") : ""}</span>`;
-    } else {
-      pamCells += `<span class="nt gap"></span>`;
-    }
+function alnRow(label, seq, kinds, extraCls = "") {
+  const bases = [...seq].map((b, i) =>
+    `<span class="aln-base ${baseClass(kinds[i], b)}">${esc(b)}</span>`).join("");
+  return `<div class="aln-row ${extraCls}"><div class="aln-label">${esc(label)}</div><div class="aln-seq">${bases}</div></div>`;
+}
+
+function drawDetail(aln) {
+  $("#detail-empty").hidden = true;
+  $("#detail-body").hidden = false;
+
+  $("#detail-head").innerHTML = `
+    <div class="detail-title">Candidate #${aln.rank}
+      <span class="badge badge-strand">${aln.strand === "-" ? "minus strand" : "plus strand"}</span>
+      ${mmBadge(aln.mismatches)}
+      ${aln.pam ? `<span class="badge ${aln.pam_compatible ? "badge-pam-ok" : "badge-pam-no"}">PAM ${esc(aln.pam)} ${aln.pam_compatible ? "compatible" : "incompatible"}</span>` : ""}
+    </div>
+    <div class="detail-loc">${esc(aln.chromosome)} · ${aln.start.toLocaleString()}–${aln.end.toLocaleString()} (0-based, half-open) · score ${aln.score.toFixed(1)}</div>`;
+
+  ensureResultHelix();
+  if (App.helixResult) {
+    App.helixResult.setCRISPR({
+      guide: aln.guide,
+      protospacer: aln.matched_sequence,
+      pam: aln.pam_sequence || "",
+      mismatches: aln.mismatch_positions || [],
+      strand: aln.strand,
+    });
   }
-  const row = (label, cls, cells) =>
-    `<div class="aln-row"><div class="aln-label">${label}</div><div class="aln-bases ${cls}">${cells}</div></div>`;
-  grid.innerHTML =
-    row("Position", "aln-ruler", ruler) +
-    row("Guide 5′→3′", "aln-guide", guide) +
-    row("Candidate", "aln-match", match) +
-    row("PAM", "aln-pam", pamCells);
+
+  drawContextTrack(aln);
+
+  const segs = aln.segments || [];
+  const guideSeq = segs.map((s) => s.guide).join("") || aln.guide;
+  const matchSeq = segs.map((s) => s.matched).join("") || aln.matched_sequence;
+  const kinds = segs.map((s) => s.kind);
+  let html = alnRow("Guide 5′→3′", guideSeq, kinds);
+  html += alnRow("Target", matchSeq, kinds);
+  if (aln.pam_sequence) {
+    const pamKinds = [...aln.pam_sequence].map(() => "pam");
+    html += alnRow("PAM", aln.pam_sequence, pamKinds, "pam-row");
+  }
+  html += `<div class="aln-legend">
+    <span><span class="sw" style="background:var(--dna-a)"></span>match</span>
+    <span><span class="sw" style="background:var(--danger)"></span>mismatch</span>
+    <span><span class="sw" style="background:var(--warn)"></span>ambiguous (IUPAC)</span>
+    <span><span class="sw" style="background:var(--pam)"></span>PAM</span>
+    <span><span class="sw" style="background:var(--guide)"></span>guide RNA (3D view)</span>
+  </div>`;
+  $("#detail-alignment").innerHTML = html;
+
+  const bd = aln.score_breakdown || {};
+  $("#detail-meta").innerHTML = `
+    <div><div class="k">Match type</div><div class="v">${esc(aln.match_type || "—")}</div></div>
+    <div><div class="k">PAM sequence</div><div class="v mono">${esc(aln.pam_sequence || "—")}</div></div>
+    <div><div class="k">Score model</div><div class="v">${bd.score != null ? esc(bd.score.toFixed ? bd.score.toFixed(1) : bd.score) : "—"} / 100</div></div>
+    <div><div class="k">Mismatch positions</div><div class="v">${(aln.mismatch_positions || []).length ? esc(aln.mismatch_positions.join(", ")) : "none"}</div></div>
+    <div class="detail-note">Coordinates are 0-based on the plus strand of the target record. The 3D view is a conceptual guide–target model, not a measured structure.</div>`;
 }
 
-/* ---------------- performance center ---------------- */
-function buildBenchBackendOptions() {
-  const s = state.system || {};
-  const gpu = s.gpu || {};
-  const dask = s.dask || {};
-  const sel = $("#bench-backend");
-  const hint = $("#bench-backend-hint");
-  if (!sel) return;
-  sel.innerHTML = [
-    ["auto", "Automatic — recommended"],
-    ["cpu", "CPU"],
-    gpu.available ? ["gpu", "GPU — accelerated"] : null,
-    dask.available ? ["dask", "Distributed CPU"] : null,
-  ].filter(Boolean).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
-  const upd = () => {
-    const v = sel.value;
-    hint.textContent = v === "gpu" && !gpu.available
-      ? "GPU acceleration is not available on this machine — the run will report the real result."
-      : v === "dask" && !dask.available
-        ? "Distributed processing is not available — the run will report the real result."
-        : "Runs the identical workload; results are recorded below.";
-  };
-  sel.onchange = upd; upd();
+function ensureResultHelix() {
+  if (App.helixResult) return;
+  const canvas = $("#helix-result");
+  if (!canvas || !window.GWHelix) return;
+  App.helixResult = window.gwMountHelix(canvas, {});
 }
 
-async function refreshBenchmarks() {
+function drawContextTrack(aln) {
+  const box = $("#detail-context");
+  if (!box) return;
+  const seq = aln.plus_context || "";
+  if (!seq) { box.innerHTML = ""; return; }
+  const winStart = aln.plus_offset || 0;
+  const L = (aln.matched_sequence || aln.guide || "").length;
+  const strand = aln.strand;
+  const proto = [Math.min(aln.start, aln.end), Math.max(aln.start, aln.end)];
+  const pamR = aln.pam_start != null && aln.pam_end != null
+    ? [Math.min(aln.pam_start, aln.pam_end), Math.max(aln.pam_start, aln.pam_end)]
+    : null;
+  const mmPlus = new Set();
+  for (const i of aln.mismatch_positions || []) {
+    mmPlus.add(strand === "+" ? aln.start + i : aln.start + (L - 1 - i));
+  }
+  const n = seq.length;
+  let html = `<div class="ctx-head">
+      <span>Plus-strand genomic context</span>
+      <span class="ctx-pos">${esc(aln.chromosome)} · ${winStart.toLocaleString()}–${(winStart + n - 1).toLocaleString()}</span>
+    </div>
+    <div class="ctx-seq">`;
+  for (let i = 0; i < n; i++) {
+    const pos = winStart + i;
+    const b = seq[i].toUpperCase();
+    let cls = "ctx-base " + ("acgt".includes(b) ? b : "n");
+    if (pamR && pos >= pamR[0] && pos < pamR[1]) cls += " pam";
+    if (pos >= proto[0] && pos < proto[1]) cls += " proto";
+    if (mmPlus.has(pos)) cls += " mm";
+    html += `<span class="${cls}">${esc(b)}</span>`;
+  }
+  html += `</div><div class="ctx-brackets">`;
+  const spans = [[proto[0], proto[1], "protospacer", "proto"]];
+  if (pamR) spans.push([pamR[0], pamR[1], "PAM", "pam"]);
+  for (const [a, b, label, cls] of spans) {
+    const l = Math.max(0, ((a - winStart) / n) * 100);
+    const r = Math.min(100, ((b - winStart) / n) * 100);
+    if (r <= l) continue;
+    html += `<span class="ctx-br ${cls}" style="left:${l.toFixed(2)}%;width:${(r - l).toFixed(2)}%">${label}</span>`;
+  }
+  html += `</div>`;
+  box.innerHTML = html;
+}
+
+/* ---------------- history ---------------- */
+
+async function loadHistory() {
+  const list = $("#history-list");
+  const empty = $("#history-empty");
   try {
-    const d = await api("/api/benchmarks");
-    state.benchmarks = d.items || [];
-  } catch (_) { state.benchmarks = []; }
-}
-
-function benchDetailsHtml(b) {
-  const det = b.details || {};
-  const gt = det.gpu_timing;
-  const parts = [];
-  if (gt) {
-    parts.push(`GPU timing — transfer ${fmtSec(gt.h2d_seconds)}, compute ${fmtSec(gt.kernel_seconds)}, copy ${fmtSec(gt.d2h_seconds)}` +
-      (gt.vram_used_mb != null ? `, memory used ~${gt.vram_used_mb.toFixed(1)} MiB` : ""));
-  }
-  if (det.dask_backend) parts.push(`Distributed backend: ${det.dask_backend}`);
-  if (det.memory_peak_bytes != null) parts.push(`Memory peak: ${(det.memory_peak_bytes / 1048576).toFixed(1)} MiB`);
-  return parts.length ? `<div class="hint" style="font-size:11px;margin-top:4px">${esc(parts.join(" · "))}</div>` : "";
-}
-
-function renderBenchmarks() {
-  const items = state.benchmarks;
-  const panel = $("#bench-results-panel");
-  const tbody = $("#bench-table");
-  if (!items.length) { panel.style.display = "none"; $("#bench-compare").innerHTML = ""; return; }
-  panel.style.display = "";
-  $("#bench-count").textContent = `${items.length} recorded run(s)`;
-  tbody.innerHTML = items.slice(0, 30).map((b, i) => `
-    <tr>
-      <td class="num">${esc((b.recorded_at || "").replace("T", " ").slice(5, 19))}</td>
-      <td><span class="badge backend">${esc(modeLabel(b.backend))}</span></td>
-      <td>${esc(b.fasta_name || "")} <span class="text-faint">${esc(b.guide || "")}</span></td>
-      <td class="num">${fmtInt(b.bases_processed)}</td>
-      <td class="num">${fmtInt(b.chunks_scanned)}</td>
-      <td class="num">${fmtSec(b.align_seconds)}</td>
-      <td class="num">${fmtSec(b.total_seconds)}</td>
-      <td class="num">${b.throughput_bases_per_sec ? fmtInt(Math.round(b.throughput_bases_per_sec)) + " bp/s" : "—"}</td>
-      <td class="num">${b.memory_peak_bytes != null ? (b.memory_peak_bytes / 1048576).toFixed(1) + " MiB" : "n/a"}</td>
-      <td class="num">${fmtInt(b.candidates_found)}</td>
-      <td><button class="btn sm ghost" data-bi="${i}">details</button></td>
-    </tr>
-    <tr class="bench-detail" data-bd="${i}" style="display:none"><td colspan="11">${benchDetailsHtml(b)}
-      <span class="hint" style="font-size:11px">signature ${esc(b.candidate_signature || "—")} · parse ${fmtSec(b.parse_seconds)} · windows ${fmtInt(b.windows_evaluated)}</span></td></tr>`).join("");
-  $$("#bench-table [data-bi]").forEach((btn) => (btn.onclick = () => {
-    const row = $(`#bench-table [data-bd="${btn.dataset.bi}"]`);
-    row.style.display = row.style.display === "none" ? "" : "none";
-  }));
-  renderBenchCompare();
-}
-
-function renderBenchCompare() {
-  const el = $("#bench-compare");
-  const items = state.benchmarks;
-  // Group by identical workload fingerprint (genome + guide + params).
-  const groups = {};
-  for (const b of items) {
-    const key = [b.fasta_name, b.guide, b.pam_patterns, b.strands,
-      b.max_mismatches, b.require_pam, b.bases_processed].join("|");
-    (groups[key] = groups[key] || []).push(b);
-  }
-  let best = null;
-  for (const g of Object.values(groups)) {
-    const cpu = g.find((b) => b.backend === "cpu");
-    const gpu = g.find((b) => b.backend === "gpu");
-    if (cpu && gpu && cpu.align_seconds > 0 && gpu.align_seconds > 0) {
-      const speedup = cpu.align_seconds / gpu.align_seconds;
-      const consistent = cpu.candidate_signature && gpu.candidate_signature
-        ? cpu.candidate_signature === gpu.candidate_signature : null;
-      const card = `
-        <div class="panel" style="padding:14px 16px">
-          <div class="label" style="font-size:11px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.6px">CPU vs GPU — ${esc(g[0].fasta_name || "")}</div>
-          <div class="grid cols-3 mt-16">
-            <div class="stat"><div class="label">CPU align</div><div class="value small">${fmtSec(cpu.align_seconds)}</div></div>
-            <div class="stat"><div class="label">GPU align</div><div class="value small">${fmtSec(gpu.align_seconds)}</div></div>
-            <div class="stat"><div class="label">GPU speedup</div><div class="value small" style="color:${speedup >= 1 ? "var(--ok)" : "var(--warn)"}">${speedup.toFixed(2)}×</div></div>
+    const { items } = await api("/api/analyses");
+    list.innerHTML = "";
+    empty.hidden = (items || []).length > 0;
+    for (const a of items || []) {
+      const div = document.createElement("div");
+      div.className = "hist-item";
+      div.innerHTML = `
+        <div class="hist-main">
+          <div class="hist-guide">${esc(a.guide || "—")}</div>
+          <div class="hist-target">${esc(targetLabel(a))} · up to ${a.max_mismatches ?? "?"} mismatches</div>
+          <div class="hist-stats">
+            <div class="hist-stat"><div class="n">${a.candidate_count ?? "—"}</div><div class="l">candidates</div></div>
+            <div class="hist-stat"><div class="n">${fmtTime(a.elapsed_seconds)}</div><div class="l">scan time</div></div>
           </div>
-          <div class="hint mt-8" style="font-size:11.5px">Candidates: CPU ${fmtInt(cpu.candidates_found)}, GPU ${fmtInt(gpu.candidates_found)}
-            ${consistent === true ? "— identical result sets ✓" : consistent === false ? "— <b>result sets differ</b>" : ""}.
-            GPU timing includes real data transfer, compute, and copy measurements (expand details above).</div>
+        </div>
+        <div class="hist-side">
+          <div class="hist-date">${esc(fmtDate(a.finished))}</div>
+          <button class="hist-del" title="Delete analysis" aria-label="Delete">×</button>
         </div>`;
-      if (!best) best = card;
+      div.addEventListener("click", (e) => {
+        if (e.target.closest(".hist-del")) return;
+        openSavedResults(a.id);
+      });
+      div.querySelector(".hist-del").onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          await api(`/api/analyses/${encodeURIComponent(a.id)}`, { method: "DELETE" });
+          toast("Analysis deleted");
+          loadHistory();
+        } catch (err) { toast(err.message, true); }
+      };
+      list.appendChild(div);
     }
+  } catch (e) {
+    empty.hidden = false;
+    empty.querySelector("p").textContent = e.message;
   }
-  el.innerHTML = best || "";
 }
 
-function renderPerformance() {
-  const g = (state.genome || {});
-  const hasGenome = !!g.loaded;
-  $("#perf-nogenome").style.display = hasGenome ? "none" : "";
-  $("#perf-form").style.display = hasGenome ? "" : "none";
-  // Pre-fill guide from the last analysis config when available.
-  const lastGuide = (state.job && state.job.summary && state.job.summary.guide) || "";
-  if (lastGuide && !$("#bench-guide").dataset.touched) {
-    $("#bench-guide").value = lastGuide;
-  }
-  const sys = state.system || {};
-  const gpu = sys.gpu || {};
-  const dask = sys.dask || {};
-  $("#perf-cpu").innerHTML = [
-    ["Processor threads", sys.cpu_count ?? "?"],
-    ["Scan engine", "Optimized genome-wide matcher"],
-    ["Last scan", state.job && state.job.summary ? fmtSec(state.job.summary.elapsed_seconds) : "—"],
-  ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:13px">${esc(v)}</div></div>`).join("");
-  $("#perf-gpu").innerHTML = gpu.available ? [
-    ["Device", gpu.device_name || "?"],
-    ["Memory", gpu.vram_total_mb ? (gpu.vram_total_mb / 1024).toFixed(1) + " GiB" : "n/a"],
-    ["Memory free", gpu.vram_free_mb != null ? (gpu.vram_free_mb / 1024).toFixed(1) + " GiB" : "n/a"],
-    ["Status", "Available — used automatically in 'Automatic' mode"],
-  ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:13px">${esc(v)}</div></div>`).join("")
-    : `<div class="stat"><div class="value small text-faint" style="font-size:12.5px">Not available on this machine</div>
-       <div class="hint mt-8" style="font-size:11px">GPU benchmarks are only offered when GPU acceleration is genuinely detected.</div></div>`;
-  $("#perf-dask").innerHTML = dask.available
-    ? `<div class="stat"><div class="value small" style="color:var(--ok);font-size:13px">Available</div>
-       <div class="hint mt-8" style="font-size:11.5px">Splits the genome into independent chunks processed in parallel, then merges results identically to a sequential scan.</div></div>`
-    : `<div class="stat"><div class="value small text-faint" style="font-size:12.5px">Not available</div>
-       <div class="hint mt-8" style="font-size:11.5px">Distributed processing is not installed on this machine; CPU and GPU modes are unaffected.</div></div>`;
-  renderBenchmarks();
-  pollBenchJob();
-}
+/* ---------------- wiring ---------------- */
 
-async function pollBenchJob() {
-  if (state.benchPollTimer) return;
-  state.benchPollTimer = setInterval(async () => {
-    try {
-      const j = await api("/api/benchmark/status");
-      renderBenchStatus(j);
-      if (j.status === "done") {
-        clearInterval(state.benchPollTimer); state.benchPollTimer = null;
-        await refreshBenchmarks(); renderBenchmarks();
-      } else if (j.status === "error") {
-        clearInterval(state.benchPollTimer); state.benchPollTimer = null;
+function init() {
+  $$(".nav-item").forEach((b) => (b.onclick = () => go(b.dataset.view)));
+  $("#brand-home").onclick = () => go("home");
+  $("#topbar-new").onclick = () => go("analyze");
+  $("#dash-new").onclick = () => go("analyze");
+  $("#dash-empty-analyze").onclick = () => { setAnalyzePath("custom"); go("analyze"); };
+  $("#dash-empty-library").onclick = () => go("library");
+  $("#dash-all-history").onclick = () => go("history");
+  $("#dash-try-example").onclick = async () => {
+    setAnalyzePath("example");
+    go("analyze");
+    await ensureExamplePicker();
+  };
+  $("#btn-empty-analyze").onclick = () => go("analyze");
+  $("#btn-history-empty-analyze").onclick = () => go("analyze");
+  $("#btn-new-analysis").onclick = () => { App.analysisId = null; go("analyze"); };
+  $("#btn-history-new").onclick = () => go("analyze");
+  $("#btn-zero-adjust").onclick = () => { App.analysisId = null; go("analyze"); };
+
+  $$("#an-path .seg-btn").forEach((b) => (b.onclick = () => setAnalyzePath(b.dataset.path)));
+  $$("#target-mode .seg-btn").forEach((b) => (b.onclick = () => setAnalyzeMode(b.dataset.mode)));
+  $("#seq-input").addEventListener("input", updateSeqMeta);
+  $("#guide-input").addEventListener("input", updateGuideMeta);
+  const pamSel = $("#pam-select");
+  if (pamSel) pamSel.addEventListener("change", () => {
+    $("#pam-input").hidden = pamSel.value !== "custom";
+    if (pamSel.value === "custom") $("#pam-input").focus();
+  });
+  for (const id of ["flt-strand", "flt-mm", "flt-pam"]) {
+    const el = $("#" + id);
+    if (el) el.addEventListener("change", () => {
+      const key = { "flt-strand": "strand", "flt-mm": "mm", "flt-pam": "pam" }[id];
+      App.filters[key] = el.value;
+      refreshFiltered();
+    });
+  }
+  $("#btn-reference").onclick = loadReferenceIntoPaste;
+  $("#btn-analyze").onclick = startAnalysis;
+  $("#btn-cancel").onclick = cancelAnalysis;
+  $("#refd-close").onclick = () => { $("#ref-detail").hidden = true; };
+  $("#refd-analyze").onclick = () => {
+    if (!App.refSelectedGuide) { toast("Select a guide first.", true); return; }
+    // Carry the library selection into the Analyze example path.
+    $("#ex-ref").value = App.refDetail.id;
+    setAnalyzePath("example");
+    loadExampleRef(App.refDetail.id).then(() => {
+      // re-select the same guide index in the analyze picker
+      const guides = App.refDetail.guides || [];
+      const idx = guides.findIndex((g) => g.guide === App.refSelectedGuide.guide && g.kind === App.refSelectedGuide.kind);
+      if (idx >= 0) {
+        const inp = $(`#ex-guides input[value="${idx}"]`);
+        if (inp) { inp.checked = true; App.exSelectedGuide = guides[idx]; }
       }
-    } catch (_) {}
-  }, 800);
-}
-
-function renderBenchStatus(j) {
-  const st = j.status || "idle";
-  const btn = $("#bench-run");
-  const wrap = $("#bench-progress-wrap");
-  const err = $("#bench-error");
-  if (st === "running") {
-    btn.disabled = true;
-    wrap.style.display = "";
-    const pct = j.progress_total ? j.progress_done / j.progress_total : 0;
-    $("#bench-progress").style.width = Math.max(2, Math.round(pct * 100)) + "%";
-    $("#bench-status").innerHTML = `<span class="notice" style="padding:8px 12px;display:inline-block"><span class="spinner"></span> ${esc(j.message || "running")} — benchmark in progress.</span>`;
-  } else if (st === "done") {
-    btn.disabled = false; wrap.style.display = "none";
-    const b = j.summary;
-    $("#bench-status").innerHTML = b
-      ? `<span class="notice" style="border-color:rgba(21,128,61,.4);color:var(--ok);padding:8px 12px;display:inline-block;font-weight:600">✓ Benchmark recorded — ${modeLabel(b.backend)} · ${fmtSec(b.align_seconds)} scan · ${b.throughput_bases_per_sec ? fmtInt(Math.round(b.throughput_bases_per_sec)) + " bp/s" : ""}</span>`
-      : `<span class="notice" style="padding:8px 12px;display:inline-block">Benchmark complete.</span>`;
-  } else if (st === "error") {
-    btn.disabled = false; wrap.style.display = "none";
-    err.innerHTML = `<div class="error-box">${esc(j.error || "benchmark failed")}</div>`;
-  } else {
-    btn.disabled = false; wrap.style.display = "none";
-  }
-}
-
-$("#bench-guide").addEventListener("input", () => { $("#bench-guide").dataset.touched = "1"; });
-$("#bench-run").onclick = async () => {
-  const err = $("#bench-error");
-  err.innerHTML = "";
-  const g = state.genome || {};
-  if (!g.loaded) { err.innerHTML = `<div class="error-box">Load a genome first.</div>`; return; }
-  const guide = ($("#bench-guide").value || "").trim();
-  const pams = ($("#bench-pam").value || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!guide || !pams.length) { err.innerHTML = `<div class="error-box">Guide and at least one PAM pattern are required.</div>`; return; }
-  $("#bench-run").disabled = true;
-  try {
-    await api("/api/benchmark", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        guide, pam_patterns: pams,
-        strands: ["+", "-"],
-        max_mismatches: Math.max(0, Math.min(10, +$("#bench-mm").value || 0)),
-        require_pam: true,
-        backend: $("#bench-backend").value,
-        chunk_size: Math.max(1000, +$("#bench-chunk").value || 1000000),
-        overlap: 64,
-      }),
+      go("analyze");
+      startAnalysis();
     });
-    state.benchStartMs = Date.now();
-  } catch (e) {
-    err.innerHTML = `<div class="error-box">${esc(e.message)}</div>`;
-    $("#bench-run").disabled = false;
-  }
-};
-$("#bench-clear").onclick = async () => {
-  await api("/api/benchmarks", { method: "DELETE" });
-  state.benchmarks = [];
-  renderBenchmarks();
-};
+  };
 
-/* ---------------- genome library ---------------- */
-const fmtBytes = (n) => {
-  if (n == null) return "—";
-  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MiB";
-  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
-  return n + " B";
-};
-
-async function refreshGenomeLibrary() {
-  try {
-    const d = await api("/api/genomes");
-    state.genomes = d.items || [];
-  } catch (_) { state.genomes = []; }
-  renderGenomeLibrary();
-}
-
-function renderGenomeLibrary() {
-  const items = state.genomes || [];
-  const tbody = $("#genome-lib-table");
-  if (!tbody) return;
-  $("#genome-lib-count").textContent = items.length ? `${items.length} file(s)` : "";
-  $("#genome-lib-empty").style.display = items.length ? "none" : "";
-  tbody.innerHTML = items.map((g) => {
-    const st = g.stats || {};
-    return `<tr>
-      <td class="num">${esc(g.name)}${g.loaded ? ' <span class="badge exact" style="margin-left:6px">loaded</span>' : ""}</td>
-      <td class="num">${fmtBytes(g.size_bytes)}</td>
-      <td class="num">${st.record_count != null ? fmtInt(st.record_count) : "—"}</td>
-      <td class="num">${st.total_bases != null ? fmtBases(st.total_bases) : "—"}</td>
-      <td class="num">${st.gc_percent != null ? (+st.gc_percent).toFixed(1) + "%" : "—"}</td>
-      <td class="num">${esc((g.modified || "").replace("T", " ").slice(0, 16))}</td>
-      <td style="white-space:nowrap">
-        <button class="btn sm" data-gl="${esc(g.name)}">Load</button>
-        <button class="btn sm ghost" data-gd="${esc(g.name)}">Delete</button>
-      </td>
-    </tr>`;
-  }).join("");
-  $$("#genome-lib-table [data-gl]").forEach((b) => (b.onclick = () => loadLibraryGenome(b.dataset.gl)));
-  $$("#genome-lib-table [data-gd]").forEach((b) => (b.onclick = async () => {
-    if (!confirm(`Delete ${b.dataset.gd} from the genome library?`)) return;
+  const fastaInput = $("#fasta-input");
+  $("#dropzone").addEventListener("click", () => fastaInput.click());
+  $("#dropzone").addEventListener("dragover", (e) => { e.preventDefault(); $("#dropzone").classList.add("drag"); });
+  $("#dropzone").addEventListener("dragleave", () => $("#dropzone").classList.remove("drag"));
+  $("#dropzone").addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("#dropzone").classList.remove("drag");
+    if (e.dataTransfer.files.length) uploadFasta(e.dataTransfer.files[0]);
+  });
+  fastaInput.addEventListener("change", () => { if (fastaInput.files.length) uploadFasta(fastaInput.files[0]); });
+  const exGenome = $("#btn-example-genome");
+  if (exGenome) exGenome.onclick = async () => {
+    $("#fasta-meta").textContent = "Loading example genome…";
     try {
-      const r = await api(`/api/genomes/${encodeURIComponent(b.dataset.gd)}`, { method: "DELETE" });
-      if (r.was_loaded) { state.genome = { loaded: false }; resetResults(); }
-      await refreshGenome(); await refreshGenomeLibrary(); renderDashboard();
-    } catch (e) { alert(e.message); }
-  }));
-}
+      const g = await api("/api/genome/example", { method: "POST" });
+      const s = g.stats || {};
+      $("#fasta-meta").textContent = `${g.filename} — ${s.record_count ?? "?"} records, ${(s.total_bases ?? 0).toLocaleString()} bases`;
+      $("#dz-title").textContent = g.filename;
+      $("#fasta-error").hidden = true;
+    } catch (e) {
+      $("#fasta-meta").textContent = "";
+      $("#fasta-error").textContent = e.message;
+      $("#fasta-error").hidden = false;
+    }
+  };
 
-async function loadLibraryGenome(name) {
-  const err = genomeErrEl();
-  err.innerHTML = `<div class="notice"><span class="spinner"></span> Loading ${esc(name)}…</div>`;
-  try {
-    state.genome = await api(`/api/genomes/${encodeURIComponent(name)}/load`, { method: "POST" });
-    err.innerHTML = "";
-    resetResults();
-    await refreshJob();
-    renderGenomeBar(); renderGenome(); renderWorkspaceChrome(); renderDashboard();
-    initSequenceViewer();
-    await refreshGenomeLibrary();
-  } catch (e2) {
-    err.innerHTML = `<div class="error-box">${esc(e2.message)}</div>`;
-  }
-}
-
-/* ---------------- analysis history (saved analyses) ---------------- */
-async function refreshAnalyses() {
-  try {
-    const d = await api("/api/analyses");
-    state.analyses = d.items || [];
-  } catch (_) { state.analyses = []; }
-  renderAnalyses();
-}
-
-function renderAnalyses() {
-  const items = state.analyses || [];
-  const badge = $("#nav-hist-badge");
-  if (badge) {
-    badge.style.display = items.length ? "" : "none";
-    badge.textContent = items.length > 99 ? "99+" : String(items.length);
-  }
-  const tbody = $("#hist-table");
-  if (!tbody) return;
-  $("#hist-count").textContent = items.length ? `${items.length} saved` : "";
-  $("#hist-empty").style.display = items.length ? "none" : "";
-  tbody.innerHTML = items.map((a) => `
-    <tr>
-      <td class="num">${esc((a.finished || "").replace("T", " ").slice(0, 19))}</td>
-      <td class="seq">${esc(a.guide || "—")}</td>
-      <td>${esc(a.fasta_name || "—")}</td>
-      <td><span class="badge backend">${esc(modeLabel(a.processing_method || a.backend))}</span></td>
-      <td class="num">${fmtInt(a.candidate_count)}</td>
-      <td class="num">${fmtSec(a.elapsed_seconds)}</td>
-      <td class="num">${a.max_mismatches ?? "—"}</td>
-      <td style="white-space:nowrap">
-        <button class="btn sm" data-ho="${esc(a.id)}">Open</button>
-        <button class="btn sm ghost" data-hd="${esc(a.id)}">Delete</button>
-      </td>
-    </tr>`).join("");
-  $$("#hist-table [data-ho]").forEach((b) => (b.onclick = () => openAnalysis(b.dataset.ho)));
-  $$("#hist-table [data-hd]").forEach((b) => (b.onclick = async () => {
-    if (!confirm("Delete this saved analysis? Its report files are not affected.")) return;
-    try {
-      await api(`/api/analyses/${encodeURIComponent(b.dataset.hd)}`, { method: "DELETE" });
-      if (state.viewing && state.viewing.id === b.dataset.hd) { state.viewing = null; persistViewing(); resetResults(); }
-      await refreshAnalyses();
-    } catch (e) { alert(e.message); }
-  }));
-}
-
-async function openAnalysis(id) {
-  try {
-    const meta = await api(`/api/analyses/${encodeURIComponent(id)}`);
-    state.viewing = {
-      id, summary: meta.summary, finished: meta.finished,
-      fasta_name: meta.summary.fasta_name,
+  $("#btn-download").onclick = (e) => {
+    e.stopPropagation();
+    $("#download-menu").hidden = !$("#download-menu").hidden;
+  };
+  document.addEventListener("click", () => { $("#download-menu").hidden = true; });
+  $$("#download-menu a").forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const ep = resultsEndpoints();
+      window.open(ep.reportUrl(a.dataset.report), "_blank");
+      $("#download-menu").hidden = true;
     };
-    persistViewing();
-    state.results = []; state.resultsTotal = 0;
-    state.selectedRank = null; state.aln = null;
-    $("#res-table").innerHTML = "";
-    $("#results-panel").style.display = "";
-    $("#aln-panel").style.display = "none";
-    $("#exec-panel").style.display = "none";
-    $("#export-panel").style.display = "";
-    $("#reports-empty").style.display = "none";
-    $("#rv-empty").style.display = "none";
-    await loadResults();
-    state.resultsLoaded = true;
-    showResultsPanel();
-    renderResults(); renderReports();
-    go("results");
-  } catch (e) {
-    alert("Could not open analysis: " + e.message);
-  }
-}
-window.openAnalysis = openAnalysis;
-$("#hist-refresh") && ($("#hist-refresh").onclick = refreshAnalyses);
+  });
 
-/* ---------------- settings ---------------- */
-async function loadSettings() {
-  try {
-    const d = await api("/api/settings");
-    state.settings = d.settings || {};
-  } catch (_) { state.settings = {}; }
-  renderSettings();
+  updateSeqMeta();
+  updateGuideMeta();
+  go("home");
 }
 
-function renderSettings() {
-  const s = state.settings || {};
-  const set = (id, v) => { const el = $("#" + id); if (el && v != null) el.value = v; };
-  set("set-backend", s.default_backend || "auto");
-  set("set-pam", s.pam_patterns || "NGG");
-  set("set-mm", s.max_mismatches ?? 0);
-  set("set-chunk", s.chunk_size ?? 1000000);
-  const sp = $("#set-strand-plus"), sm = $("#set-strand-minus"), rp = $("#set-require-pam");
-  if (sp) sp.checked = (s.strands || ["+", "-"]).includes("+");
-  if (sm) sm.checked = (s.strands || ["+", "-"]).includes("-");
-  if (rp) rp.checked = s.require_pam !== false;
-  // GPU/dask options may be unavailable — hide them honestly.
-  const gpu = (state.system && state.system.gpu) || {};
-  const dask = (state.system && state.system.dask) || {};
-  const backendSel = $("#set-backend");
-  if (backendSel) {
-    const opts = [["auto", "Automatic — recommended"], ["cpu", "CPU"]];
-    if (gpu.available) opts.push(["gpu", "GPU — accelerated"]);
-    if (dask.available) opts.push(["dask", "Distributed CPU"]);
-    backendSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
-    backendSel.value = ["auto", "cpu", "gpu", "dask"].includes(s.default_backend) ? s.default_backend : "auto";
-    if (![...backendSel.options].some((o) => o.value === backendSel.value)) backendSel.value = "auto";
-  }
-  const sys = state.system || {};
-  $("#set-system").innerHTML = [
-    ["Version", "GeneWeaver v" + (sys.version || "?")],
-    ["Python", sys.python || "?"],
-    ["Platform", sys.platform || "?"],
-    ["CPU threads", sys.cpu_count ?? "?"],
-    ["Numba JIT", sys.numba || "not installed"],
-    ["GPU", (sys.gpu && sys.gpu.available) ? (sys.gpu.device_name || "available") : "not available"],
-    ["Distributed", (sys.dask && sys.dask.available) ? "available" : "not available"],
-  ].map(([k, v]) => `<div class="stat"><div class="label">${k}</div><div class="value small" style="font-size:12.5px">${esc(v)}</div></div>`).join("");
-  $("#set-storage").innerHTML =
-    `Genomes, saved analyses, history, and these settings are stored under<br>` +
-    `<code class="mono-sm" style="word-break:break-all">${esc(sys.data_dir || "~/.geneware")}</code><br>` +
-    `They persist across restarts. Reports are written to the system temp folder.`;
-}
-
-function applySettingsToForms() {
-  const s = state.settings || {};
-  if (!Object.keys(s).length) return;
-  if (s.pam_patterns) $("#pam-input").value = s.pam_patterns;
-  if (s.strands) {
-    $("#strand-plus").checked = s.strands.includes("+");
-    $("#strand-minus").checked = s.strands.includes("-");
-  }
-  if (s.max_mismatches != null) {
-    $("#mm-range").value = s.max_mismatches;
-    $("#mm-val").textContent = s.max_mismatches;
-  }
-  if (s.require_pam != null) $("#require-pam").checked = !!s.require_pam;
-  if (s.default_backend) $("#backend-select").value = s.default_backend;
-  if (s.pam_patterns) $("#bench-pam").value = s.pam_patterns;
-  if (s.max_mismatches != null) $("#bench-mm").value = s.max_mismatches;
-  if (s.chunk_size != null) $("#bench-chunk").value = s.chunk_size;
-  renderConfigHints();
-}
-
-$("#set-save").onclick = async () => {
-  const status = $("#set-status");
-  status.innerHTML = `<span class="spinner"></span> Saving…`;
-  const strands = [$("#set-strand-plus").checked ? "+" : "", $("#set-strand-minus").checked ? "-" : ""].filter(Boolean);
-  try {
-    const d = await api("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        default_backend: $("#set-backend").value,
-        pam_patterns: ($("#set-pam").value || "").trim(),
-        strands,
-        max_mismatches: Math.max(0, Math.min(10, +$("#set-mm").value || 0)),
-        require_pam: $("#set-require-pam").checked,
-        chunk_size: Math.max(1000, +$("#set-chunk").value || 1000000),
-      }),
-    });
-    state.settings = d.settings;
-    applySettingsToForms();
-    status.innerHTML = `<span class="notice" style="border-color:rgba(21,128,61,.4);color:var(--ok);padding:6px 12px;display:inline-block;font-weight:600">✓ Settings saved</span>`;
-  } catch (e) {
-    status.innerHTML = `<span class="error-box" style="padding:6px 12px">${esc(e.message)}</span>`;
-  }
-};
-
-/* ---------------- boot ---------------- */
-boot();
+document.addEventListener("DOMContentLoaded", init);

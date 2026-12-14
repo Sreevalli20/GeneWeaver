@@ -153,6 +153,15 @@ def _normalise_sequence(raw: str, source: str) -> tuple[str, list[str]]:
     return compact.upper(), notes
 
 
+def normalize_sequence(raw: str, source: str = "sequence") -> tuple[str, list[str]]:
+    """Public wrapper around :func:`_normalise_sequence`.
+
+    Normalises pasted/inline sequence text (whitespace removal,
+    U->T, IUPAC validation) without requiring a FASTA file.
+    """
+    return _normalise_sequence(raw, source)
+
+
 def _record_from_seqrecord(rec: SeqRecord, path: Path) -> FastaRecord:
     raw = str(rec.seq)
     seq, notes = _normalise_sequence(raw, f"{path}:{rec.id}")

@@ -26,7 +26,6 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__, references as gw_references
@@ -47,13 +46,18 @@ from .fasta import (
     iter_fasta,
     normalize_sequence,
 )
+from .guide_design import propose_guides
 from .pipeline import (
     AnalysisResult,
     run_analysis,
     run_benchmark,
 )
 from .reports import write_csv, write_html, write_json, write_pdf
-from .scoring import ScoredCandidate, score_breakdown
+from .scoring import (
+    ScoredCandidate,
+    _effective_ambiguous_positions,
+    score_breakdown,
+)
 from .store import MAX_UPLOAD_BYTES
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -64,42 +68,21 @@ ALLOWED_SUFFIXES = store.ALLOWED_SUFFIXES
 app = FastAPI(title="GeneWeaver", version=__version__)
 
 
-@app.middleware("http")
-async def frontend_revalidation_headers(request, call_next):
-    """Keep the SPA fresh across restarts and redesigns.
-
-    StaticFiles still provides ETag/Last-Modified validators, but an
-    explicit revalidation policy prevents browsers from serving a stale
-    index or asset bundle after the application files change.
-    """
-    response = await call_next(request)
-    if request.url.path == "/" or request.url.path == "/index.html" or (
-        request.url.path.endswith((".css", ".js"))
-        and not request.url.path.startswith("/api/")
-    ):
-        response.headers["Cache-Control"] = "no-cache, must-revalidate"
-    return response
-
-
-def _frontend_version() -> str:
-    """Content hash used to bust cached SPA assets after frontend edits."""
-    import hashlib
-
-    digest = hashlib.sha256()
-    for name in ("index.html", "styles.css", "app.js", "helix3d.js"):
-        digest.update((STATIC_DIR / name).read_bytes())
-    return digest.hexdigest()[:16]
-
-
-def _index_html() -> str:
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    version = _frontend_version()
-    for asset in ("styles.css", "app.js", "helix3d.js"):
-        html = html.replace(
-            f'src="{asset}"' if asset.endswith(".js") else f'href="{asset}"',
-            f'{"src" if asset.endswith(".js") else "href"}="{asset}?v={version}"',
-        )
-    return html
+_missing_frontend_html = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>GeneWeaver</title>
+<style>body{background:#0b1120;color:#e2e8f0;font-family:system-ui,sans-serif;
+display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.box{max-width:34rem;padding:2rem;border:1px solid #1e293b;border-radius:12px}
+code{background:#111a2e;padding:.15rem .4rem;border-radius:4px}</style></head>
+<body><div class="box"><h2>GeneWeaver frontend not built</h2>
+<p>The API is running, but the React frontend has not been built yet.</p>
+<p>From the repository root run:</p>
+<pre><code>cd web
+npm install
+npm run build</code></pre>
+<p>Then reload this page. For development, run <code>npm run dev</code>
+in <code>web/</code> instead (it proxies <code>/api</code> here).</p>
+</div></body></html>"""
 
 
 _state: dict[str, Any] = {
@@ -251,8 +234,13 @@ class AnalyzeRequest(BaseModel):
 
 
 class SequenceAnalyzeRequest(AnalyzeRequest):
-    """CRISPR scan request plus the inline target sequence."""
-    sequence: str = Field(min_length=1)
+    """CRISPR scan request plus the inline target sequence.
+
+    Exactly one target source is required: ``sequence`` (pasted text)
+    or ``record`` (a record id from the currently loaded genome).
+    """
+    sequence: str | None = None
+    record: str | None = None
     name: str | None = None
     # Optional provenance when the sequence came from the built-in
     # reference library — persisted with the saved analysis.
@@ -285,7 +273,6 @@ def system_info() -> dict[str, Any]:
 
     info: dict[str, Any] = {
         "version": __version__,
-        "frontend_version": _frontend_version(),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "cpu_count": os.cpu_count(),
@@ -451,45 +438,78 @@ def start_sequence_analysis(req: "SequenceAnalyzeRequest") -> dict[str, Any]:
     job = _state["job"]
     if job["status"] == "running":
         raise HTTPException(status_code=409, detail="an analysis is already running")
-    try:
-        seq, _notes = normalize_sequence(req.sequence, "pasted sequence")
-    except FastaParseError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if len(seq) > MAX_INLINE_SEQUENCE:
-        raise HTTPException(
-            status_code=422,
-            detail=f"sequence too long ({len(seq):,} bp); "
-                   f"maximum for inline scans is {MAX_INLINE_SEQUENCE:,} bp. "
-                   "Upload larger genomes as FASTA instead.",
-        )
-    guide, pams, strands, backend = _validate_scan_request(req)
+
+    seq: str | None = None
+    inline_sequence: str | None = None
     extra_meta: dict[str, Any] = {}
     display = (req.name or "").strip()
-    if req.reference_id:
-        ref = gw_references.get_reference(req.reference_id)
-        if ref is not None:
-            extra_meta["reference"] = {
-                "id": ref.id, "name": ref.name,
-                "accession": ref.accession, "organism": ref.organism,
-                "gene_id": ref.gene_id,
-            }
-            display = display or f"{ref.name} ({ref.accession})"
-    record = FastaRecord(
-        record_id=display or "pasted_sequence",
-        description="inline pasted sequence",
-        sequence=seq,
-    )
-    if display:
-        extra_meta["display_name"] = display
-    if req.guide_kind:
-        extra_meta["guide_kind"] = req.guide_kind
+    fasta_path = "pasted_sequence"
+    records: list[FastaRecord]
+
+    if req.record:
+        # Scan a single record of the currently loaded genome. The
+        # record is already parsed in memory, so chromosome-scale
+        # targets are supported without the inline-size cap.
+        _require_genome()
+        rec = next(
+            (r for r in _state["records"] if r.record_id == req.record), None
+        )
+        if rec is None:
+            raise HTTPException(
+                status_code=404, detail=f"record {req.record!r} not found"
+            )
+        records = [rec]
+        fasta_path = str(_state["fasta_path"])
+        if not display:
+            display = rec.record_id
+        extra_meta["display_name"] = display or rec.record_id
+        if req.guide_kind:
+            extra_meta["guide_kind"] = req.guide_kind
+    else:
+        if not req.sequence:
+            raise HTTPException(
+                status_code=422,
+                detail="provide either 'sequence' or 'record'",
+            )
+        try:
+            seq, _notes = normalize_sequence(req.sequence, "pasted sequence")
+        except FastaParseError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if len(seq) > MAX_INLINE_SEQUENCE:
+            raise HTTPException(
+                status_code=422,
+                detail=f"sequence too long ({len(seq):,} bp); "
+                       f"maximum for inline scans is {MAX_INLINE_SEQUENCE:,} bp. "
+                       "Upload larger genomes as FASTA instead.",
+            )
+        inline_sequence = seq
+        records = [FastaRecord(
+            record_id=display or "pasted_sequence",
+            description="inline pasted sequence",
+            sequence=seq,
+        )]
+        if req.reference_id:
+            ref = gw_references.get_reference(req.reference_id)
+            if ref is not None:
+                extra_meta["reference"] = {
+                    "id": ref.id, "name": ref.name,
+                    "accession": ref.accession, "organism": ref.organism,
+                    "gene_id": ref.gene_id,
+                }
+                display = display or f"{ref.name} ({ref.accession})"
+        if display:
+            extra_meta["display_name"] = display
+        if req.guide_kind:
+            extra_meta["guide_kind"] = req.guide_kind
+
+    guide, pams, strands, backend = _validate_scan_request(req)
     _launch_scan_job(
-        fasta_path="pasted_sequence",
-        records=[record],
+        fasta_path=fasta_path,
+        records=records,
         guide=guide, pam_patterns=pams, strands=strands,
         max_mismatches=req.max_mismatches, require_pam=req.require_pam,
         backend=backend,
-        inline_sequence=seq,
+        inline_sequence=inline_sequence,
         extra_meta=extra_meta,
     )
     return {"status": "running"}
@@ -553,14 +573,10 @@ def _launch_scan_job(*, fasta_path: str, records: list[FastaRecord],
                 result.extra["inline_sequence"] = inline_sequence
             if extra_meta:
                 result.extra.update(extra_meta)
-            with _lock:
-                _state["analysis"] = result
-                _state["job"].update(
-                    status="done", message="complete",
-                    finished=_utcnow(),
-                )
             # Persist the full payload so the run can be reopened later
             # and exported again; history gets a matching summary entry.
+            # This happens BEFORE the job is marked done so clients that
+            # react to "done" can always find the saved record.
             payload = result.analysis_dict()
             payload["finished"] = _utcnow()
             try:
@@ -578,6 +594,11 @@ def _launch_scan_job(*, fasta_path: str, records: list[FastaRecord],
             except OSError:
                 pass
             with _lock:
+                _state["analysis"] = result
+                _state["job"].update(
+                    status="done", message="complete",
+                    finished=_utcnow(),
+                )
                 _state["history"].append(entry)
         except _AnalysisCancelled:
             with _lock:
@@ -719,18 +740,88 @@ def clear_benchmarks() -> dict[str, Any]:
     return {"cleared": True}
 
 
-@app.get("/api/results")
-def results(limit: int = 500, offset: int = 0) -> dict[str, Any]:
-    analysis = _require_analysis()
-    scored = analysis.scored
+class ResultFilter(BaseModel):
+    """Optional candidate filters shared by live and saved results."""
+
+    q: str | None = None
+    strand: str | None = None            # "+" | "-" | None (both)
+    match_type: str | None = None        # exact | near | ambiguous
+    min_mismatches: int | None = None
+    max_mismatches: int | None = None
+    min_score: float | None = None
+    max_score: float | None = None
+    pam_compatible: bool | None = None
+
+
+def _scored_matches(sc: ScoredCandidate, f: ResultFilter) -> bool:
+    """Apply candidate filters to a scored candidate (pre-serialisation)."""
+    c = sc.candidate
+    q = (f.q or "").strip().lower()
+    if q:
+        hay = " ".join((
+            c.chromosome, c.guide, c.matched_sequence,
+            c.genomic_sequence, c.pam,
+        )).lower()
+        if q not in hay:
+            return False
+    if f.strand in ("+", "-") and c.strand != f.strand:
+        return False
+    mt = f.match_type
+    if mt == "ambiguous":
+        if not _effective_ambiguous_positions(c):
+            return False
+    elif mt in ("exact", "near") and c.match_type != mt:
+        return False
+    if f.min_mismatches is not None and c.mismatches < f.min_mismatches:
+        return False
+    if f.max_mismatches is not None and c.mismatches > f.max_mismatches:
+        return False
+    if f.min_score is not None and sc.score < f.min_score:
+        return False
+    if f.max_score is not None and sc.score > f.max_score:
+        return False
+    if f.pam_compatible is not None and c.pam_compatible != f.pam_compatible:
+        return False
+    return True
+
+
+def _paged_results(scored: list[ScoredCandidate], limit: int, offset: int,
+                   filt: ResultFilter) -> dict[str, Any]:
+    """Filter, rank, and page scored candidates for the API."""
     limit = max(1, min(limit, 5000))
     offset = max(0, offset)
+    ranked = [(i + 1, sc) for i, sc in enumerate(scored)]
+    filtered = [(r, sc) for r, sc in ranked if _scored_matches(sc, filt)]
     items = []
-    for i, s in enumerate(scored[offset : offset + limit], start=offset):
-        d = s.to_dict()
-        d["rank"] = i + 1
+    for rank, sc in filtered[offset : offset + limit]:
+        d = sc.to_dict()
+        d["rank"] = rank
         items.append(d)
-    return {"total": len(scored), "offset": offset, "items": items}
+    return {
+        "total": len(filtered),
+        "unfiltered_total": len(scored),
+        "offset": offset,
+        "items": items,
+    }
+
+
+@app.get("/api/results")
+def results(
+    limit: int = 500, offset: int = 0,
+    q: str | None = None, strand: str | None = None,
+    match_type: str | None = None,
+    min_mismatches: int | None = None, max_mismatches: int | None = None,
+    min_score: float | None = None, max_score: float | None = None,
+    pam_compatible: bool | None = None,
+) -> dict[str, Any]:
+    analysis = _require_analysis()
+    filt = ResultFilter(
+        q=q, strand=strand, match_type=match_type,
+        min_mismatches=min_mismatches, max_mismatches=max_mismatches,
+        min_score=min_score, max_score=max_score,
+        pam_compatible=pam_compatible,
+    )
+    return _paged_results(analysis.scored, limit, offset, filt)
 
 
 def _alignment_payload(analysis: AnalysisResult, rank: int) -> dict[str, Any]:
@@ -873,6 +964,77 @@ def _load_saved_analysis(analysis_id: str) -> tuple[dict[str, Any], AnalysisResu
     return payload, _restore_analysis(payload)
 
 
+# ---------------------------------------------------------------------------
+# analysis comparison — side-by-side metrics for two saved analyses.
+# NOTE: must be registered BEFORE /api/analyses/{analysis_id} or the
+# literal path segment "compare" would be captured as an analysis id.
+# ---------------------------------------------------------------------------
+
+@app.get("/api/analyses/compare")
+def compare_analyses(a: str, b: str) -> dict[str, Any]:
+    """Compare two saved analyses (summaries + numeric deltas)."""
+    pa, aa = _load_saved_analysis(a)
+    pb, ab = _load_saved_analysis(b)
+    sa, sb = _analysis_summary(aa), _analysis_summary(ab)
+
+    def _dig(d: dict[str, Any], *path: str) -> float | None:
+        cur: Any = d
+        for key in path:
+            if not isinstance(cur, dict):
+                return None
+            cur = cur.get(key)
+        return float(cur) if isinstance(cur, (int, float)) else None
+
+    pairs = {
+        "candidate_count": (("candidate_count",), ("candidate_count",)),
+        "bases_processed": (
+            ("scan_stats", "bases_processed"),
+            ("scan_stats", "bases_processed"),
+        ),
+        "elapsed_seconds": (("elapsed_seconds",), ("elapsed_seconds",)),
+        "total_seconds": (("total_seconds",), ("total_seconds",)),
+        "mean_score": (
+            ("score_summary", "mean_score"),
+            ("score_summary", "mean_score"),
+        ),
+    }
+    metrics = {}
+    for key, (pa_, pb_) in pairs.items():
+        va, vb = _dig(sa, *pa_), _dig(sb, *pb_)
+        metrics[key] = {
+            "a": va, "b": vb,
+            "delta": (vb - va) if va is not None and vb is not None else None,
+        }
+
+    def _strand_counts(analysis: AnalysisResult) -> dict[str, int]:
+        out = {"+": 0, "-": 0}
+        for c in analysis.candidates:
+            if c.strand in out:
+                out[c.strand] += 1
+        return out
+
+    def _mm_hist(analysis: AnalysisResult) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for c in analysis.candidates:
+            k = str(min(c.mismatches, 6))
+            out[k] = out.get(k, 0) + 1
+        return out
+
+    return {
+        "a": {"id": pa.get("id"), "finished": pa.get("finished"),
+              "summary": sa},
+        "b": {"id": pb.get("id"), "finished": pb.get("finished"),
+              "summary": sb},
+        "metrics": metrics,
+        "strand": {"a": _strand_counts(aa), "b": _strand_counts(ab)},
+        "mismatch_histogram": {"a": _mm_hist(aa), "b": _mm_hist(ab)},
+        "same_guide": sa.get("guide") == sb.get("guide"),
+        "same_target": (
+            sa.get("fasta_name") == sb.get("fasta_name")
+        ),
+    }
+
+
 @app.get("/api/analyses")
 def list_saved_analyses() -> dict[str, Any]:
     return {"items": store.list_analyses()}
@@ -893,18 +1055,21 @@ def get_saved_analysis(analysis_id: str) -> dict[str, Any]:
 
 @app.get("/api/analyses/{analysis_id}/results")
 def saved_analysis_results(
-    analysis_id: str, limit: int = 500, offset: int = 0
+    analysis_id: str, limit: int = 500, offset: int = 0,
+    q: str | None = None, strand: str | None = None,
+    match_type: str | None = None,
+    min_mismatches: int | None = None, max_mismatches: int | None = None,
+    min_score: float | None = None, max_score: float | None = None,
+    pam_compatible: bool | None = None,
 ) -> dict[str, Any]:
     _, analysis = _load_saved_analysis(analysis_id)
-    scored = analysis.scored
-    limit = max(1, min(limit, 5000))
-    offset = max(0, offset)
-    items = []
-    for i, s in enumerate(scored[offset : offset + limit], start=offset):
-        d = s.to_dict()
-        d["rank"] = i + 1
-        items.append(d)
-    return {"total": len(scored), "offset": offset, "items": items}
+    filt = ResultFilter(
+        q=q, strand=strand, match_type=match_type,
+        min_mismatches=min_mismatches, max_mismatches=max_mismatches,
+        min_score=min_score, max_score=max_score,
+        pam_compatible=pam_compatible,
+    )
+    return _paged_results(analysis.scored, limit, offset, filt)
 
 
 @app.get("/api/analyses/{analysis_id}/alignment")
@@ -1044,6 +1209,116 @@ def delete_sequence_analysis(record_id: str) -> dict[str, Any]:
     if not store.delete_sequence_record(record_id):
         raise HTTPException(status_code=404, detail="analysis not found")
     return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# workspace helpers — live sequence preview + computational guide suggestions
+# ---------------------------------------------------------------------------
+
+class SequencePreviewRequest(BaseModel):
+    sequence: str = Field(min_length=1)
+
+
+@app.post("/api/sequence/preview")
+def sequence_preview(req: SequencePreviewRequest) -> dict[str, Any]:
+    """Validate pasted sequence text and return composition statistics."""
+    try:
+        seq, notes = normalize_sequence(req.sequence, "input sequence")
+    except FastaParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if len(seq) > MAX_INLINE_SEQUENCE:
+        raise HTTPException(
+            status_code=422,
+            detail=f"sequence too long ({len(seq):,} bp); "
+                   f"maximum is {MAX_INLINE_SEQUENCE:,} bp.",
+        )
+    counts: dict[str, int] = {}
+    for base in seq:
+        counts[base] = counts.get(base, 0) + 1
+    total = len(seq)
+    gc = counts.get("G", 0) + counts.get("C", 0)
+    ambiguous = total - sum(counts.get(b, 0) for b in "ACGT")
+    ambiguous_codes = {
+        b: n for b, n in sorted(counts.items()) if b not in "ACGT"
+    }
+    preview_len = 400
+    return {
+        "valid": True,
+        "length": total,
+        "gc_percent": round(100.0 * gc / total, 2) if total else 0.0,
+        "base_counts": {b: counts.get(b, 0) for b in "ACGTRYSWKMBDHVN"},
+        "acgt_counts": {b: counts.get(b, 0) for b in "ACGT"},
+        "ambiguous_count": ambiguous,
+        "ambiguous_codes": ambiguous_codes,
+        "notes": notes,
+        "preview": seq[:preview_len],
+        "preview_truncated": total > preview_len,
+    }
+
+
+class GuideSuggestRequest(BaseModel):
+    sequence: str | None = None
+    record: str | None = None
+    pam_pattern: str = "NGG"
+    guide_len: int = Field(default=20, ge=10, le=30)
+    limit: int = Field(default=12, ge=1, le=50)
+
+
+@app.post("/api/guides/suggest")
+def suggest_guides(req: GuideSuggestRequest) -> dict[str, Any]:
+    """Propose computational guide candidates from a sequence or record.
+
+    Results are heuristic suggestions only — they are NOT validated
+    biological guide recommendations.
+    """
+    pam = "".join(req.pam_pattern.split()).upper() or "NGG"
+    if req.record:
+        _require_genome()
+        rec = next(
+            (r for r in _state["records"] if r.record_id == req.record), None
+        )
+        if rec is None:
+            raise HTTPException(
+                status_code=404, detail=f"record {req.record!r} not found"
+            )
+        seq = rec.sequence
+        source = {"kind": "record", "id": rec.record_id,
+                  "filename": _state["fasta_name"]}
+    elif req.sequence:
+        try:
+            seq, _notes = normalize_sequence(req.sequence, "input sequence")
+        except FastaParseError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if len(seq) > MAX_INLINE_SEQUENCE:
+            raise HTTPException(
+                status_code=422,
+                detail=f"sequence too long ({len(seq):,} bp); "
+                       f"maximum is {MAX_INLINE_SEQUENCE:,} bp.",
+            )
+        source = {"kind": "sequence", "id": None, "filename": None}
+    else:
+        raise HTTPException(
+            status_code=422, detail="provide either 'sequence' or 'record'"
+        )
+    candidates = propose_guides(
+        seq, pam_pattern=pam, guide_len=req.guide_len, limit=req.limit
+    )
+    return {
+        "source": source,
+        "pam_pattern": pam,
+        "guide_len": req.guide_len,
+        "sequence_length": len(seq),
+        # propose_guides scans at most its internal cap; be honest about it.
+        "scanned_length": min(len(seq), 2_000_000),
+        "truncated": len(seq) > 2_000_000,
+        "count": len(candidates),
+        "candidates": [c.to_dict() for c in candidates],
+        "disclaimer": (
+            "Computationally derived suggestions ranked by a simple "
+            "GC/ambiguity heuristic. They are NOT experimentally "
+            "validated guide RNAs."
+        ),
+    }
 
 
 @app.get("/api/reference/example")
@@ -1197,14 +1472,22 @@ def dashboard() -> dict[str, Any]:
     }
 
 
-# SPA entry point — explicit routes take precedence over the static mount.
-@app.get("/", include_in_schema=False)
-@app.get("/index.html", include_in_schema=False)
-def serve_index() -> HTMLResponse:
-    return HTMLResponse(
-        _index_html(), headers={"Cache-Control": "no-cache, must-revalidate"}
-    )
+# ---------------------------------------------------------------------------
+# SPA serving — the React build lives in ``geneware/static`` (produced by
+# ``npm run build`` inside ``web/``). Unknown non-API GET paths fall back
+# to index.html so client-side routing works; real files are served
+# directly. Registered last so every /api/* route wins first.
+# ---------------------------------------------------------------------------
 
-
-# Static SPA — mounted last so /api/* routes always win.
-app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="not found")
+    root = STATIC_DIR.resolve()
+    target = (root / full_path).resolve()
+    if target != root and root in target.parents and target.is_file():
+        return FileResponse(target)
+    index = root / "index.html"
+    if index.is_file():
+        return FileResponse(index, media_type="text/html")
+    return HTMLResponse(_missing_frontend_html, status_code=503)

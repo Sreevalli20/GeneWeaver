@@ -1,9 +1,9 @@
-# GeneWeaver — Streamlit Cloud / customer deployment dependencies.
-# CPU fallback is always available; GPU and Dask are optional (see
-# requirements-optional.txt for the full local/CLI feature set).
-streamlit==1.64.0
+# GeneWeaver — core dependencies (web application + CLI engine).
+# The web app is React (see web/) served by FastAPI; install frontend
+# dependencies separately with `cd web && npm install`.
+fastapi>=0.116
+uvicorn>=0.30
+python-multipart>=0.0.18
 biopython==1.88
 numpy==2.5.4
-pandas==2.3.3
 reportlab==4.2.5
-plotly==7.1.0

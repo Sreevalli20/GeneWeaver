@@ -52,7 +52,7 @@ plainly.
 ```
 geneware/
   __init__.py      package marker + version
-  __main__.py      `python -m geneware` entry point (Streamlit by default)
+  __main__.py      `python -m geneware` entry point (web app by default)
   fasta.py         FASTA parsing + validation + statistics (BioPython)
   chunking.py      memory-conscious genome chunker with coordinates
   aligner.py       CPU protospacer/PAM scanner — numba-JIT engine with
@@ -60,23 +60,24 @@ geneware/
   scoring.py       experimental off-target ranking score (heuristic-v1)
   alignment_view.py shared real-sequence alignment views for UI/reports
   guide_design.py  computational guide-candidate suggestions (not validated)
-  analysis_store.py save/restore helpers for persisted analyses
   gpu.py           GPU detection (numba.cuda / cupy) + CUDA kernel path
   dask_engine.py   Dask-distributed chunk processing + worker status
   pipeline.py      unified backend dispatcher + timed benchmarks
   benchmark.py     real timing/throughput/memory measurements
   reports.py       CSV / JSON / HTML / PDF report export
+  sequence_analysis.py pasted-sequence composition/translation/ORF analysis
+  references.py    built-in public reference sequences + guide candidates
   store.py         on-disk persistence (~/.geneware or GENEWARE_DATA_DIR)
-  webapp.py        Streamlit customer application (single UI)
+  server.py        FastAPI backend + JSON API + SPA hosting
+  static/          built React frontend (produced by `web/` build)
   app.py           Textual dashboard — optional terminal interface
   cli.py           argparse CLI (parse/scan/bench/analyze/report/gpu-status)
-  server.py        optional FastAPI backend (not the default UI)
-  static/          legacy SPA assets (not used by the Streamlit app)
+web/                React + Vite frontend source (TypeScript)
 tests/             pytest suite
 data/example.fasta small synthetic demo genome (test fixture)
 data/bench_20mb.fasta 20 Mbp synthetic benchmark genome
-requirements.txt   Streamlit Cloud / customer deployment dependencies
-requirements-optional.txt  full local/CLI extras (Dask, GPU, Textual, FastAPI)
+requirements.txt   web app + engine dependencies
+requirements-optional.txt  full local/CLI extras (Dask, GPU, Textual)
 pytest.ini         pytest-asyncio configuration
 ```
 
@@ -271,63 +272,75 @@ dominate; it pays off on larger inputs / more workers. Run
 
 ## Installation
 
-Customer/Streamlit Cloud install (CPU fallback always works; GPU and Dask
-are optional and only used when genuinely detected):
+Python dependencies (FastAPI backend + analysis engine):
 
-```bat
+```powershell
 python -m pip install -r requirements.txt
 ```
 
-Full local/CLI install (adds Textual dashboard, optional FastAPI server,
-Dask, numba CPU JIT, and CUDA wheels — install only where supported):
+Frontend dependencies (only needed to rebuild the UI, once):
 
-```bat
+```powershell
+cd web
+npm install
+npm run build
+cd ..
+```
+
+`npm run build` writes the production bundle into `geneware/static/`,
+which the FastAPI server serves. If the bundle is missing, the server
+still starts and shows build instructions at `/`.
+
+Full local/CLI install (adds Textual dashboard, Dask, numba CPU JIT,
+and CUDA wheels — install only where supported):
+
+```powershell
 python -m pip install -r requirements.txt -r requirements-optional.txt
 ```
 
 ## Usage
 
-### Streamlit application (default)
+### Web application (default)
 
-```bat
+```powershell
 python -m geneware
-# or directly:
-streamlit run geneware/webapp.py
+# or:  uvicorn geneware.server:app --port 8000
 ```
 
-Launches GeneWeaver at `http://localhost:8501`. Five views cover the
-customer workflow:
+Launches GeneWeaver at `http://localhost:8000` — a React single-page
+app backed by the FastAPI JSON API. Five sections:
 
 1. **Overview** — real aggregate statistics computed only from saved
-   analyses, recent-activity table, candidate-activity chart, and a
-   proper empty state on a fresh install.
-2. **DNA Workspace** — paste DNA directly (live base count, GC%, IUPAC
-   validation) or upload multi-record FASTA and pick a record. Guide
-   entry validates length/alphabet, explains the PAM motif, offers
+   analyses, recent-activity table, per-target summary, and a proper
+   empty state on a fresh install.
+2. **DNA Workspace** — paste DNA directly (live base count, GC%, base
+   composition, IUPAC ambiguity reporting) or upload multi-record FASTA
+   and pick a record, load genomes from the persistent library, or use
+   the bundled example. Guide entry validates length/alphabet, offers
    computationally generated guide candidates (clearly labelled as not
    experimentally validated), and keeps advanced processing settings
-   compact.
+   (PAM patterns, strands, mismatch tolerance, require-PAM, backend,
+   chunking) in an expandable section.
 3. **Analysis Results** — real scan metrics (bases scanned, candidate
-   sites, exact vs mismatched, PAM-compatible, duration), genome-position
-   map, mismatch/strand charts, interactive candidate explorer, sequence
-   track, guide-target alignment inspector, score breakdown, and a
-   schematic 3D DNA view labelled as illustrative.
-4. **Reports** — PDF, CSV, and JSON export generated from the real
-   analysis payload. PDFs include settings, summary, strand/mismatch/
-   position charts, candidate table, alignments, performance, and
-   limitations.
-5. **History** — completed scans are persisted under `~/.geneware/`
-   (`analyses/`; override with `GENEWARE_DATA_DIR`), can be reopened in
-   Results, compared, re-exported, or deleted.
+   sites, exact/ambiguous/mismatched counts, mean score, duration),
+   genomic position map per record, strand distribution, mismatch and
+   guide-position frequency charts, nucleotide composition, density
+   histogram, interactive candidate explorer with server-side
+   filtering, per-candidate alignment inspector with score breakdown,
+   and highlighted genomic context.
+4. **Saved Analyses** — persisted runs with search, sorting, reopen,
+   side-by-side comparison, per-analysis CSV export, and confirmed
+   deletion.
+5. **Reports** — CSV, JSON, HTML and PDF downloads for the current
+   session or any saved analysis.
 
-### Streamlit Community Cloud
+For frontend development, run the Vite dev server (it proxies `/api`
+to the backend on port 8000):
 
-1. Push this repository to GitHub.
-2. In Streamlit Community Cloud choose **New app**, select the repo,
-   `main` branch, and set **Main file path** to `geneware/webapp.py`.
-3. Leave the default Python version (3.11+ is recommended) and start the
-   app. `requirements.txt` installs only the customer dependencies; CPU
-   fallback works without CUDA or Dask.
+```powershell
+cd web
+npm run dev
+```
 
 ### Terminal dashboard (optional)
 
@@ -379,7 +392,7 @@ Common options: `--chunk-size`, `--overlap`, `--pam`, `--strand`,
 python -m pytest tests -q
 ```
 
-149 tests cover: FASTA parsing edge cases, chunk boundaries, both
+152 tests cover: FASTA parsing edge cases, chunk boundaries, both
 strands, PAM matching/validation, mismatch and ambiguity positions,
 matched/genomic sequence provenance, exact-vs-near typing, deduplication,
 scoring formula/breakdown/ranking, GPU detection contract + CPU fallback
@@ -399,19 +412,19 @@ candidate coordinates/mismatches/PAM/score, all four report formats,
 CLI `analyze --json`, invalid-input rejection, and a full dashboard
 workflow (load -> overview -> analyze -> results -> cancel no-op).
 
-A browser-level end-to-end check is also provided for the Streamlit app:
+A browser-level end-to-end check drives the real React UI with
+Playwright (requires the app running and `playwright` installed):
 
-```bat
-python -m streamlit run geneware/webapp.py --server.headless true   # terminal 1
-python e2e_streamlit.py                                          # terminal 2
+```powershell
+python -m geneware        # terminal 1
+python e2e_web.py         # terminal 2 — screenshots -> e2e_shots/react/
 ```
 
-`e2e_streamlit.py` drives the real Streamlit UI (Overview, paste-DNA
-workspace, computational guide suggestion + guide fill, real analysis
-run, Results explorer, PDF report button, History reopen, and optional
-FASTA upload smoke check) and saves screenshots to
-`reports/shots_streamlit/`. `e2e_test.py` remains as a legacy check for
-the optional FastAPI/SPA backend and is not the default customer flow.
+`e2e_web.py` walks every section: overview, paste-DNA workspace with
+live stats and invalid-input rejection, computational guide
+suggestions, a real analysis run, results charts/explorer/candidate
+detail, FASTA upload with record selection, history reopen, analysis
+comparison, all four report downloads, and a mobile-viewport pass.
 
 ## Coordinate & matching conventions
 
@@ -466,7 +479,3 @@ the optional FastAPI/SPA backend and is not the default customer flow.
 * `Bio.AlignIO` and compiled BioPython modules can be unusable under a
   WDAC policy (shim covers FASTA needs).
 * Chunk overlap must be ≥ guide length + PAM length (default 64).
-* **Streamlit Community Cloud storage is ephemeral:** History uses the
-  app's local data directory, which resets on redeploy/restart. Export
-  reports promptly for permanent records. Large pasted/FASTA sequences
-  are held in memory; very large genomes may need a streaming parser.

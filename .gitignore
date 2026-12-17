@@ -8,3 +8,4 @@ data/*
 nul
 reports/shots/
 e2e_shots/
+web/node_modules/

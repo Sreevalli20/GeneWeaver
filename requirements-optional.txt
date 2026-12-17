@@ -2,9 +2,6 @@
 # Install on top of requirements.txt:
 #   pip install -r requirements.txt -r requirements-optional.txt
 textual==8.2.8
-fastapi>=0.116
-uvicorn>=0.30
-python-multipart>=0.0.18
 dask==2024.12.1
 distributed==2024.12.1
 numba==0.68.1

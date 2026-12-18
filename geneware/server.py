@@ -18,13 +18,14 @@ this is a desktop research workbench, not a multi-user service.
 
 from __future__ import annotations
 
+import mimetypes
 import threading
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -1530,8 +1531,12 @@ def dashboard() -> dict[str, Any]:
 # directly. Registered last so every /api/* route wins first.
 # ---------------------------------------------------------------------------
 
-@app.get("/{full_path:path}", include_in_schema=False)
-def spa(full_path: str):
+def _spa_lookup(full_path: str) -> tuple[Path, dict[str, str]] | None:
+    """Resolve a SPA path to ``(file, extra_headers)`` or ``None``.
+
+    ``None`` means no frontend build is present; ``api/`` paths always
+    404 here because every real API route was registered earlier.
+    """
     if full_path.startswith("api/"):
         raise HTTPException(status_code=404, detail="not found")
     root = STATIC_DIR.resolve()
@@ -1540,14 +1545,32 @@ def spa(full_path: str):
         headers = (
             {"Cache-Control": "public, max-age=31536000, immutable"}
             if full_path.startswith("assets/")
-            else None
+            else {}
         )
-        return FileResponse(target, headers=headers)
+        return target, headers
     index = root / "index.html"
     if index.is_file():
-        return FileResponse(
-            index,
-            media_type="text/html",
-            headers={"Cache-Control": "no-cache"},
-        )
-    return HTMLResponse(_missing_frontend_html, status_code=503)
+        return index, {"Cache-Control": "no-cache"}
+    return None
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa(full_path: str):
+    resolved = _spa_lookup(full_path)
+    if resolved is None:
+        return HTMLResponse(_missing_frontend_html, status_code=503)
+    path, headers = resolved
+    return FileResponse(path, headers=headers or None)
+
+
+@app.head("/{full_path:path}", include_in_schema=False)
+def spa_head(full_path: str) -> Response:
+    """HEAD mirror of the SPA route: same status and headers, no body."""
+    resolved = _spa_lookup(full_path)
+    if resolved is None:
+        return Response(status_code=503)
+    path, headers = resolved
+    headers = dict(headers)
+    headers["Content-Length"] = str(path.stat().st_size)
+    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return Response(status_code=200, media_type=media_type, headers=headers)

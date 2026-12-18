@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import {
   Dna, LayoutDashboard, FlaskConical, Table2, Archive, FileText, Menu, X,
 } from "lucide-react";
-import Overview from "./pages/Overview";
-import Workspace from "./pages/Workspace";
-import Results from "./pages/Results";
-import SavedAnalyses from "./pages/SavedAnalyses";
-import Reports from "./pages/Reports";
+
+const Overview = lazy(() => import("./pages/Overview"));
+const Workspace = lazy(() => import("./pages/Workspace"));
+const Results = lazy(() => import("./pages/Results"));
+const SavedAnalyses = lazy(() => import("./pages/SavedAnalyses"));
+const Reports = lazy(() => import("./pages/Reports"));
 
 const NAV = [
   { to: "/", label: "Overview", icon: <LayoutDashboard size={17} />, end: true },
@@ -102,14 +103,16 @@ export default function App() {
         <HelixDeco />
       </aside>
       <main className="main">
-        <Routes>
-          <Route path="/" element={<Overview />} />
-          <Route path="/workspace" element={<Workspace />} />
-          <Route path="/results" element={<Results />} />
-          <Route path="/history" element={<SavedAnalyses />} />
-          <Route path="/reports" element={<Reports />} />
-          <Route path="*" element={<Overview />} />
-        </Routes>
+        <Suspense fallback={<div style={{ padding: 24 }}><span className="spinner" /></div>}>
+          <Routes>
+            <Route path="/" element={<Overview />} />
+            <Route path="/workspace" element={<Workspace />} />
+            <Route path="/results" element={<Results />} />
+            <Route path="/history" element={<SavedAnalyses />} />
+            <Route path="/reports" element={<Reports />} />
+            <Route path="*" element={<Overview />} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   );

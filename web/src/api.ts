@@ -122,6 +122,58 @@ export interface ScanStats {
   windows_evaluated: number;
   candidates_found: number;
   chunks_scanned: number;
+  windows_forward?: number;
+  windows_reverse?: number;
+  mismatch_histogram?: Record<string, number>;
+  pam_rejected?: number;
+}
+
+export interface PamSite {
+  start: number;
+  end: number;
+  strand: string;
+}
+
+export interface RecordDiagnostics {
+  id: string;
+  length: number;
+  windows_forward: number;
+  windows_reverse: number;
+  pam_compatible_forward: number;
+  pam_compatible_reverse: number;
+  pam_sites: PamSite[];
+  pam_sites_truncated: boolean;
+}
+
+export interface ScanDiagnostics {
+  available?: boolean;
+  error?: string;
+  guide_length?: number;
+  pam_length?: number;
+  pam_patterns?: string[];
+  strands?: string[];
+  max_mismatches?: number;
+  require_pam?: boolean;
+  total_bases?: number;
+  records?: RecordDiagnostics[];
+  windows?: { forward: number; reverse: number; total: number };
+  pam_compatible_windows?: { forward: number; reverse: number; total: number };
+  windows_by_mismatches?: Record<string, number> | null;
+  windows_by_mismatches_available?: boolean;
+  near_hits_within_tolerance?: number | null;
+  near_hits_pam_incompatible?: number | null;
+  notes?: string[];
+}
+
+export interface TargetSequenceResponse {
+  available: boolean;
+  records: { id: string; length: number }[];
+  record?: string;
+  description?: string;
+  length?: number;
+  start?: number;
+  end?: number;
+  sequence?: string | null;
 }
 
 export interface AnalysisSummary {
@@ -141,6 +193,7 @@ export interface AnalysisSummary {
   score_summary: ScoreSummary;
   scan_stats: ScanStats;
   sequence_stats: GenomeStats;
+  scan_diagnostics?: ScanDiagnostics | null;
   extra: Record<string, unknown>;
 }
 
@@ -400,6 +453,9 @@ export const api = {
     request<ResultsPage>(`/api/results${qs({ ...f })}`),
   alignment: (rank: number) =>
     request<AlignmentPayload>(`/api/candidates/${rank}/alignment`),
+  analysisTarget: (p: {
+    record?: string; start?: number; end?: number; analysis_id?: string;
+  }) => request<TargetSequenceResponse>(`/api/analysis/target${qs(p)}`),
   analyses: () => request<{ items: SavedAnalysisItem[] }>("/api/analyses"),
   analysis: (id: string) => request<SavedAnalysisMeta>(`/api/analyses/${id}`),
   analysisResults: (id: string, f: ResultFilters = {}) =>

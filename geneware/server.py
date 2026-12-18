@@ -216,6 +216,7 @@ def _analysis_summary(analysis: Any) -> dict[str, Any]:
         "score_summary": analysis.score_summary,
         "scan_stats": analysis.stats.to_dict(),
         "sequence_stats": analysis.sequence_stats,
+        "scan_diagnostics": (analysis.extra or {}).get("scan_diagnostics"),
         "extra": analysis.extra,
     }
 
@@ -881,6 +882,56 @@ def candidate_alignment(rank: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# analysis target sequence — windowed access for the results sequence map
+# ---------------------------------------------------------------------------
+
+@app.get("/api/analysis/target")
+def analysis_target(
+    record: str | None = None,
+    start: int = 0,
+    end: int = MAX_SEQUENCE_WINDOW,
+    analysis_id: str | None = None,
+) -> dict[str, Any]:
+    """Return record metadata and a bounded sequence window for the
+    current (or a saved) analysis target.
+
+    Works for genome-backed, record-scoped, and inline pasted scans —
+    the analysis payload carries its own records, so this does not
+    depend on a FASTA file still being loaded.
+    """
+    if analysis_id:
+        _, analysis = _load_saved_analysis(analysis_id)
+    else:
+        analysis = _require_analysis()
+    records = analysis.records
+    items = [{"id": r.record_id, "length": r.length} for r in records]
+    if not records:
+        return {"available": False, "records": [], "sequence": None}
+    if record is None:
+        if len(records) == 1:
+            record = records[0].record_id
+        else:
+            return {
+                "available": True, "records": items, "sequence": None,
+            }
+    rec = next((r for r in records if r.record_id == record), None)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"record {record!r} not found")
+    start = max(0, min(int(start), len(rec.sequence)))
+    end = max(start, min(int(end), len(rec.sequence), start + MAX_SEQUENCE_WINDOW))
+    return {
+        "available": True,
+        "records": items,
+        "record": rec.record_id,
+        "description": rec.description,
+        "length": rec.length,
+        "start": start,
+        "end": end,
+        "sequence": rec.sequence[start:end],
+    }
+
+
+# ---------------------------------------------------------------------------
 # saved analyses — persisted results that can be reopened and re-exported
 # ---------------------------------------------------------------------------
 
@@ -1486,8 +1537,17 @@ def spa(full_path: str):
     root = STATIC_DIR.resolve()
     target = (root / full_path).resolve()
     if target != root and root in target.parents and target.is_file():
-        return FileResponse(target)
+        headers = (
+            {"Cache-Control": "public, max-age=31536000, immutable"}
+            if full_path.startswith("assets/")
+            else None
+        )
+        return FileResponse(target, headers=headers)
     index = root / "index.html"
     if index.is_file():
-        return FileResponse(index, media_type="text/html")
+        return FileResponse(
+            index,
+            media_type="text/html",
+            headers={"Cache-Control": "no-cache"},
+        )
     return HTMLResponse(_missing_frontend_html, status_code=503)

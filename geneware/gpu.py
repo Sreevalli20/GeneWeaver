@@ -518,6 +518,7 @@ def _numba_scan(
 
         if "+" in strand_set:
             stats.windows_evaluated += nwin
+            stats.windows_forward += nwin
             starts, mm = _launch(d_guide_plus, 0, nwin - 1)
             if starts is not None:
                 # Only surviving windows are re-verified on CPU with the
@@ -551,6 +552,7 @@ def _numba_scan(
 
         if "-" in strand_set:
             stats.windows_evaluated += nwin
+            stats.windows_reverse += nwin
             starts, mm = _launch(d_guide_minus, pam_len,
                                  pam_len + nwin - 1)
             if starts is not None:

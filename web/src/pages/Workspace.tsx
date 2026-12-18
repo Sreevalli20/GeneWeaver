@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Dna, FileUp, Library, Play, Sparkles, Upload, ChevronDown,
+  Check, ChevronDown, Dna, FileUp, FlaskConical, Library,
+  Play, Sparkles, Upload, X,
 } from "lucide-react";
 import {
   api, GenomePayload, GenomeLibraryItem, GuideSuggestResponse,
@@ -12,6 +13,34 @@ import {
 } from "../components/ui";
 
 type TargetMode = "paste" | "upload" | "library" | "example";
+
+/** Extract raw sequence (+ optional name) from pasted text that may
+ *  contain FASTA headers. Returns an error string for multi-record input. */
+function unwrapPasted(raw: string): { sequence: string; name?: string } | { error: string } {
+  const text = raw.trim();
+  if (!text.includes(">")) return { sequence: text };
+  const records: { header: string; seq: string[] }[] = [];
+  let cur: { header: string; seq: string[] } | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    if (t.startsWith(">")) {
+      cur = { header: t.slice(1).trim(), seq: [] };
+      records.push(cur);
+    } else if (cur) {
+      cur.seq.push(t);
+    } else {
+      // sequence lines before any header — treat as raw sequence
+      return { sequence: text.split(/\r?\n/).filter((l) => !l.trim().startsWith(">")).join(" ") };
+    }
+  }
+  if (records.length === 0) return { sequence: text };
+  if (records.length > 1) {
+    return { error: "Pasted FASTA contains multiple records — upload it as a file instead so you can pick a record." };
+  }
+  const r = records[0];
+  return { sequence: r.seq.join(""), name: r.header.split(/\s+/)[0] || undefined };
+}
 
 const IUPAC_LEGEND: [string, string][] = [
   ["A C G T", "unambiguous"],
@@ -77,9 +106,11 @@ export default function Workspace() {
     if (mode !== "paste") { setPreview(null); setPreviewErr(null); return; }
     const raw = sequence.trim();
     if (!raw) { setPreview(null); setPreviewErr(null); return; }
+    const unwrapped = unwrapPasted(raw);
+    if ("error" in unwrapped) { setPreview(null); setPreviewErr(unwrapped.error); setPreviewLoading(false); return; }
     setPreviewLoading(true);
     const t = window.setTimeout(() => {
-      api.sequencePreview(raw)
+      api.sequencePreview(unwrapped.sequence)
         .then((p) => { setPreview(p); setPreviewErr(null); })
         .catch((e) => { setPreview(null); setPreviewErr(e.message); })
         .finally(() => setPreviewLoading(false));
@@ -131,8 +162,15 @@ export default function Workspace() {
     }
   };
 
+  const pasted = useMemo(() => {
+    if (mode !== "paste" || !sequence.trim()) return null;
+    const u = unwrapPasted(sequence);
+    return "error" in u ? null : u;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, sequence]);
+
   const suggestSource = useMemo(() => {
-    if (mode === "paste") return sequence.trim() ? { sequence: sequence } : null;
+    if (mode === "paste") return pasted ? { sequence: pasted.sequence } : null;
     if (genome.loaded) {
       const rec = selectedRecord
         || (genome.records?.length === 1 ? genome.records[0].id : "");
@@ -180,23 +218,28 @@ export default function Workspace() {
           if (j.status === "done") navigate("/results");
         }
       } catch { /* transient poll failure — keep polling */ }
-    }, 500);
+    }, 400);
   };
 
+  // ---------- readiness ----------
+  const guideValid = guide.trim().length >= 10 && guide.trim().length <= 30;
+  const pams = pam.split(",").map((s) => s.trim()).filter(Boolean);
+  const targetReady = mode === "paste" ? pasted !== null : genome.loaded;
+  const running = job?.status === "running";
+
   const canRun = useMemo(() => {
-    if (job?.status === "running") return false;
-    if (!guide.trim()) return false;
-    const pams = pam.split(",").map((s) => s.trim()).filter(Boolean);
+    if (running) return false;
+    if (!guideValid || !targetReady) return false;
     if (!pams.length || !strands.length) return false;
-    if (mode === "paste") return sequence.trim().length > 0;
-    return genome.loaded;
-  }, [job, guide, pam, strands, mode, sequence, genome.loaded]);
+    return true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, guide, pam, strands, targetReady]);
 
   const runAnalysis = async () => {
     setRunError(null);
     const cfg = {
       guide: guide.trim(),
-      pam_patterns: pam.split(",").map((s) => s.trim()).filter(Boolean),
+      pam_patterns: pams,
       strands,
       max_mismatches: maxMm,
       require_pam: requirePam,
@@ -204,10 +247,11 @@ export default function Workspace() {
     };
     try {
       if (mode === "paste") {
+        if (!pasted) { setRunError("Fix the pasted sequence first."); return; }
         await api.analyzeSequence({
           ...cfg,
-          sequence: sequence,
-          name: seqName.trim() || undefined,
+          sequence: pasted.sequence,
+          name: seqName.trim() || pasted.name || undefined,
         });
       } else if (selectedRecord) {
         await api.analyzeSequence({
@@ -228,37 +272,38 @@ export default function Workspace() {
     try { await api.cancelAnalysis(); } catch { /* ignore */ }
   };
 
-  const running = job?.status === "running";
-
   // ---------- render helpers ----------
   const records = genome.records ?? [];
   const stats = genome.stats;
   const comp = preview?.acgt_counts ?? stats?.base_counts ?? null;
-  const compTotal = comp ? Object.values(comp).reduce((a, b) => a + b, 0) : 0;
+
+  const stepDone = [targetReady, guideValid, false];
+  const stepActive = running ? 2 : (!targetReady ? 0 : !guideValid ? 1 : 2);
 
   return (
     <div className="fade-in">
       <div className="page-head">
-        <h1 className="page-title">DNA Workspace</h1>
+        <h1 className="page-title">New analysis</h1>
         <p className="page-sub">
-          Prepare a target sequence and guide, tune the scan, then run the
-          real alignment engine. Everything here feeds the same backend the
-          reports are generated from.
+          Provide a target, pick or enter a guide, tune the scan, and run the
+          real alignment engine — results open automatically when finished.
         </p>
       </div>
 
+      <Stepper active={stepActive} done={stepDone} running={running} />
+
       <div className="workspace">
-        {/* ============ LEFT: target ============ */}
+        {/* ============ LEFT: target + guide ============ */}
         <div>
-          <Card title="Target sequence" icon={<Dna size={15} />}>
-            <div className="tabs" style={{ marginBottom: 14 }}>
+          <Card title="1 · Target sequence" icon={<Dna size={15} />}>
+            <div className="seg" style={{ marginBottom: 16, flexWrap: "wrap" }}>
               {([
                 ["paste", "Paste sequence"],
                 ["upload", "Upload FASTA"],
-                ["library", "Genome library"],
-                ["example", "Example data"],
+                ["library", "Library"],
+                ["example", "Example"],
               ] as [TargetMode, string][]).map(([v, l]) => (
-                <button key={v} className={`tab ${mode === v ? "on" : ""}`} onClick={() => setMode(v)}>
+                <button key={v} className={mode === v ? "on" : ""} onClick={() => setMode(v)}>
                   {l}
                 </button>
               ))}
@@ -269,7 +314,7 @@ export default function Workspace() {
                 <Field label="DNA sequence" hint="IUPAC codes allowed (N, R, Y…). U is normalised to T.">
                   <textarea
                     className="input"
-                    rows={7}
+                    rows={9}
                     placeholder={"> paste raw sequence or a small FASTA here\nACGTACGT…"}
                     value={sequence}
                     onChange={(e) => setSequence(e.target.value)}
@@ -279,6 +324,13 @@ export default function Workspace() {
                 <Field label="Target name (optional)">
                   <input className="input" value={seqName} onChange={(e) => setSeqName(e.target.value)} placeholder="e.g. my-gene-construct" />
                 </Field>
+                {preview && !previewLoading && (
+                  <div className="field-hint" style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: -6 }}>
+                    <span><strong style={{ color: "var(--text)" }}>{fmtInt(preview.length)}</strong> bp</span>
+                    <span><strong style={{ color: "var(--teal)" }}>{preview.gc_percent}%</strong> GC</span>
+                    <span><strong style={{ color: "var(--violet)" }}>{fmtInt(preview.ambiguous_count)}</strong> ambiguous</span>
+                  </div>
+                )}
               </>
             )}
 
@@ -290,12 +342,15 @@ export default function Workspace() {
                   onChange={(e) => e.target.files?.[0] && onUpload(e.target.files[0])}
                 />
                 <div
-                  style={{
-                    border: "1.5px dashed var(--border)", borderRadius: 12,
-                    padding: "26px 18px", textAlign: "center", cursor: "pointer",
-                    background: "#0b1322", transition: "border-color .15s",
-                  }}
+                  className="dropzone"
                   onClick={() => fileRef.current?.click()}
+                  onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add("over"); }}
+                  onDragLeave={(e) => e.currentTarget.classList.remove("over")}
+                  onDrop={(e) => {
+                    e.preventDefault(); e.currentTarget.classList.remove("over");
+                    const f = e.dataTransfer.files?.[0];
+                    if (f) onUpload(f);
+                  }}
                 >
                   {uploading ? <Spinner label="Uploading & parsing…" /> : (
                     <>
@@ -360,27 +415,18 @@ export default function Workspace() {
             )}
 
             {genomeError && <div style={{ marginTop: 12 }}><Notice kind="err">{genomeError}</Notice></div>}
-          </Card>
 
-          {/* sequence stats */}
-          <Card title="Sequence composition" icon={<Dna size={15} />} style={{ marginTop: 16 }}>
-            {mode === "paste" ? (
-              previewLoading ? <Spinner label="Analysing sequence…" />
-              : previewErr ? <Notice kind="err">{previewErr}</Notice>
-              : !preview ? <EmptyState title="Paste a sequence">Live nucleotide stats appear here as you type.</EmptyState>
-              : (
-                <SequenceStatsView preview={preview} />
-              )
-            ) : genome.loaded && stats ? (
-              <>
+            {/* sequence composition / record picker */}
+            {mode !== "paste" && genome.loaded && stats && (
+              <div style={{ marginTop: 16, borderTop: "1px solid var(--border-soft)", paddingTop: 14 }}>
                 <div className="grid grid-4" style={{ marginBottom: 14 }}>
                   <div className="stat"><div className="stat-label">Total bases</div><div className="stat-value">{fmtBases(stats.total_bases)}</div></div>
                   <div className="stat"><div className="stat-label">Records</div><div className="stat-value">{stats.record_count}</div></div>
                   <div className="stat"><div className="stat-label">GC content</div><div className="stat-value teal">{stats.gc_percent}%</div></div>
-                  <div className="stat"><div className="stat-label">Ambiguous bases</div><div className="stat-value violet">{fmtInt(stats.ambiguous_count)}</div></div>
+                  <div className="stat"><div className="stat-label">Ambiguous</div><div className="stat-value violet">{fmtInt(stats.ambiguous_count)}</div></div>
                 </div>
-                {records.length > 1 && (
-                  <Field label="Scan target" hint="Choose a single FASTA record, or leave on 'All records' to scan the whole file.">
+                {records.length > 1 ? (
+                  <Field label="Scan target" hint="Pick one record, or scan all records in the file.">
                     <select className="input" value={selectedRecord} onChange={(e) => setSelectedRecord(e.target.value)}>
                       <option value="">All records ({records.length})</option>
                       {records.map((r) => (
@@ -390,20 +436,20 @@ export default function Workspace() {
                       ))}
                     </select>
                   </Field>
-                )}
-                {records.length === 1 && (
-                  <div className="field-hint" style={{ marginBottom: 10 }}>
+                ) : records.length === 1 ? (
+                  <div className="field-hint">
                     Single-record FASTA: <strong>{records[0].id}</strong> ({fmtBases(records[0].length)})
                   </div>
-                )}
-                {records.length > 0 && (
-                  <div className="table-wrap">
+                ) : null}
+                {records.length > 0 && records.length <= 12 && (
+                  <div className="table-wrap" style={{ marginTop: 10 }}>
                     <table className="tbl">
                       <thead><tr><th>Record</th><th className="num">Length</th><th className="num">GC%</th></tr></thead>
                       <tbody>
-                        {records.slice(0, 12).map((r) => (
-                          <tr key={r.id} onClick={() => records.length > 1 && setSelectedRecord(r.id === selectedRecord ? "" : r.id)}
-                              className={r.id === selectedRecord ? "selected" : ""}>
+                        {records.map((r) => (
+                          <tr key={r.id}
+                              className={r.id === selectedRecord ? "selected" : ""}
+                              onClick={() => setSelectedRecord(r.id === selectedRecord ? "" : r.id)}>
                             <td className="mono">{r.id}</td>
                             <td className="num">{fmtBases(r.length)}</td>
                             <td className="num">{r.gc_percent}%</td>
@@ -413,35 +459,48 @@ export default function Workspace() {
                     </table>
                   </div>
                 )}
-              </>
-            ) : (
-              <EmptyState title="No genome loaded" icon={<FileUp size={40} />}>
-                Upload a FASTA file, load one from the library, or use the
-                bundled example to see composition statistics.
-              </EmptyState>
+              </div>
             )}
           </Card>
-        </div>
 
-        {/* ============ RIGHT: guide + config ============ */}
-        <div>
-          <Card title="Guide RNA" icon={<Sparkles size={15} />}>
-            <Field label="Guide spacer (10–30 nt, IUPAC allowed)" hint="5′→3′ sequence of the guide; reverse-complement matches are found automatically.">
+          {/* composition for pasted sequence */}
+          {mode === "paste" && preview && !previewLoading && (
+            <Card title="Sequence composition" icon={<FlaskConical size={15} />} style={{ marginTop: 16 }}>
+              <SequenceStatsView preview={preview} />
+            </Card>
+          )}
+          {mode === "paste" && previewLoading && (
+            <Card title="Sequence composition" icon={<FlaskConical size={15} />} style={{ marginTop: 16 }}>
+              <Spinner label="Analysing sequence…" />
+            </Card>
+          )}
+          {mode === "paste" && !preview && !previewLoading && sequence.trim() && previewErr && (
+            <Card title="Sequence composition" style={{ marginTop: 16 }}>
+              <Notice kind="err">{previewErr}</Notice>
+            </Card>
+          )}
+
+          {/* ============ guide ============ */}
+          <Card title="2 · Guide RNA" icon={<Sparkles size={15} />} style={{ marginTop: 16 }}>
+            <Field label="Guide spacer (10–30 nt, IUPAC allowed)" hint="5′→3′ spacer sequence; reverse-complement matches are found automatically.">
               <input
-                className="input mono" value={guide}
+                className="input mono input-lg" value={guide}
                 onChange={(e) => setGuide(e.target.value.toUpperCase())}
                 placeholder="e.g. CCCGGGGAAAACCCCGGGG"
                 maxLength={40}
+                spellCheck={false}
               />
             </Field>
             <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-              <Btn variant="ghost" size="sm" onClick={runSuggest} disabled={suggesting}>
+              <Btn variant="ghost" size="sm" onClick={runSuggest} disabled={suggesting || !targetReady}>
                 {suggesting ? <Spinner /> : <Sparkles size={14} />} Suggest guides
               </Btn>
-              {guide.trim() && (
-                <Badge tone={guide.trim().length >= 10 && guide.trim().length <= 30 ? "green" : "amber"}>
-                  {guide.trim().length} nt
+              {guide.trim() ? (
+                <Badge tone={guideValid ? "green" : "amber"}>
+                  {guide.trim().length} nt{guideValid ? "" : " — needs 10–30"}
                 </Badge>
+              ) : (
+                <span className="field-hint">or pick a suggestion below</span>
               )}
             </div>
             {suggestErr && <div style={{ marginTop: 10 }}><Notice kind="err">{suggestErr}</Notice></div>}
@@ -453,16 +512,21 @@ export default function Workspace() {
                   {suggestions.truncated ? ` (first ${fmtBases(suggestions.scanned_length)} scanned)` : ""}.
                   Ranked by GC balance & ambiguity — <strong>not validated guides</strong>.
                 </Notice>
-                <div style={{ maxHeight: 300, overflowY: "auto", marginTop: 10 }}>
-                  {suggestions.candidates.map((c) => (
-                    <div key={`${c.strand}-${c.start}`} className="sugg-item"
-                         onClick={() => setGuide(c.guide)} title="Click to use as guide">
-                      <span className="sugg-guide" style={{ color: "var(--teal)" }}>{c.guide}</span>
-                      <span className="field-hint">PAM {c.pam}</span>
-                      <Badge tone={c.strand === "+" ? "cyan" : "violet"}>{c.strand}</Badge>
-                      <span className="field-hint" style={{ marginLeft: "auto" }}>{c.gc_percent}% GC</span>
-                    </div>
-                  ))}
+                <div style={{ maxHeight: 320, overflowY: "auto", marginTop: 10, paddingRight: 4 }}>
+                  {suggestions.candidates.map((c) => {
+                    const active = guide === c.guide;
+                    return (
+                      <div key={`${c.strand}-${c.start}`} className="sugg-item"
+                           style={active ? { borderColor: "rgba(45,212,191,0.6)", background: "rgba(45,212,191,0.07)" } : {}}
+                           onClick={() => setGuide(c.guide)} title="Click to use as guide">
+                        <span className="sugg-guide" style={{ color: "var(--teal)" }}>{c.guide}</span>
+                        <span className="field-hint">PAM {c.pam}</span>
+                        <Badge tone={c.strand === "+" ? "cyan" : "violet"}>{c.strand}</Badge>
+                        <span className="field-hint" style={{ marginLeft: "auto" }}>{c.gc_percent}% GC</span>
+                        {active && <Check size={15} style={{ color: "var(--teal)" }} />}
+                      </div>
+                    );
+                  })}
                   {suggestions.count === 0 && (
                     <EmptyState title="No PAM sites found">Try a different PAM pattern or longer sequence.</EmptyState>
                   )}
@@ -470,8 +534,11 @@ export default function Workspace() {
               </div>
             )}
           </Card>
+        </div>
 
-          <Card title="Scan configuration" icon={<ScanIcon />} style={{ marginTop: 16 }}>
+        {/* ============ RIGHT: scan configuration ============ */}
+        <div>
+          <Card title="3 · Scan settings" icon={<ScanIcon />}>
             <div className="grid grid-2" style={{ gap: "0 18px" }}>
               <Field label="PAM patterns" hint="IUPAC, comma-separated. Default NGG.">
                 <input className="input mono" value={pam} onChange={(e) => setPam(e.target.value)} placeholder="NGG, NAG" />
@@ -532,42 +599,97 @@ export default function Workspace() {
 
             {runError && <div style={{ marginTop: 12 }}><Notice kind="err">{runError}</Notice></div>}
 
-            {running && job && (
-              <div style={{ margin: "14px 0" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, color: "var(--text-dim)", marginBottom: 6 }}>
-                  <span>{job.message || "Running…"}</span>
-                  <span>{job.progress_total ? `${job.progress_done}/${job.progress_total}` : ""}</span>
-                </div>
-                <div className="progress">
-                  <div style={{ width: `${job.progress_total ? Math.min(100, (100 * job.progress_done) / job.progress_total) : 8}%` }} />
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
-              {running ? (
-                <Btn variant="danger" onClick={cancelRun}>Cancel scan</Btn>
-              ) : (
-                <Btn variant="primary" onClick={runAnalysis} disabled={!canRun}>
-                  <Play size={15} /> Run analysis
-                </Btn>
-              )}
-              {!canRun && !running && (
-                <span className="field-hint" style={{ alignSelf: "center" }}>
-                  {!guide.trim() ? "Enter a guide to enable." : mode === "paste" && !sequence.trim() ? "Paste a sequence first." : ""}
-                </span>
-              )}
-            </div>
+            <SummaryChips
+              genome={genome} stats={stats} guide={guide} guideValid={guideValid}
+              pam={pam} maxMm={maxMm} strands={strands} requirePam={requirePam}
+            />
           </Card>
         </div>
       </div>
 
+      {/* ---------- sticky run bar ---------- */}
+      <div className="runbar">
+        <div className="runbar-checks">
+          <RunCheck ok={targetReady} label={targetReady
+            ? (mode === "paste" ? "Sequence loaded" : `${genome.filename ?? "Target"} loaded`)
+            : "Add a target sequence"} />
+          <RunCheck ok={guideValid} label={guideValid ? `Guide ${guide.trim().length} nt` : "Enter a 10–30 nt guide"} />
+          <RunCheck ok={pams.length > 0 && strands.length > 0}
+            label={`PAM ${pams.join(", ") || "—"} · ${strands.map((s) => (s === "+" ? "+" : "−")).join("/") || "no strand"}`} />
+        </div>
+        {running && job ? (
+          <>
+            <div style={{ flex: "1 1 260px", minWidth: 200 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--text-dim)", marginBottom: 5 }}>
+                <span>{job.message || "Running…"}</span>
+                <span>{job.progress_total ? `${job.progress_done}/${job.progress_total}` : ""}</span>
+              </div>
+              <div className="progress">
+                <div style={{ width: `${job.progress_total ? Math.min(100, (100 * job.progress_done) / job.progress_total) : 12}%` }} />
+              </div>
+            </div>
+            <Btn variant="danger" onClick={cancelRun}>Cancel</Btn>
+          </>
+        ) : (
+          <Btn variant="primary" size="lg" onClick={runAnalysis} disabled={!canRun}>
+            <Play size={16} /> Run analysis
+          </Btn>
+        )}
+      </div>
     </div>
+  );
+}
+
+function Stepper({ active, done, running }: { active: number; done: boolean[]; running: boolean }) {
+  const labels = ["Target", "Guide", running ? "Scanning…" : "Run"];
+  return (
+    <div className="stepper">
+      {labels.map((l, i) => (
+        <div key={l} style={{ display: "contents" }}>
+          {i > 0 && <div className={`stepper-connector ${done[i - 1] ? "done" : ""}`} />}
+          <div className={`stepper-item ${i === active ? "active" : ""} ${done[i] ? "done" : ""}`}>
+            <span className="dot">{done[i] ? <Check size={13} /> : i + 1}</span>
+            {l}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RunCheck({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span className={`runbar-check ${ok ? "ok" : "miss"}`}>
+      <span className="tick">{ok ? <Check size={11} /> : "!"}</span>
+      {label}
+    </span>
   );
 }
 
 function ScanIcon() {
   return <Dna size={15} />;
+}
+
+function SummaryChips({
+  genome, stats, guide, guideValid, pam, maxMm, strands, requirePam,
+}: {
+  genome: GenomePayload; stats: GenomePayload["stats"] | undefined;
+  guide: string; guideValid: boolean; pam: string; maxMm: number;
+  strands: string[]; requirePam: boolean;
+}) {
+  const target = genome.loaded
+    ? `${genome.filename ?? "target"} · ${fmtBases(stats?.total_bases)}`
+    : "no target";
+  return (
+    <div style={{ marginTop: 14, borderTop: "1px solid var(--border-soft)", paddingTop: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <Badge tone={genome.loaded ? "green" : "amber"}>{target}</Badge>
+      <Badge tone={guideValid ? "green" : "amber"}><span className="mono">{guide.trim() || "guide —"}</span></Badge>
+      <Badge>PAM {pam || "—"}</Badge>
+      <Badge>≤{maxMm} mm</Badge>
+      <Badge>{strands.map((s) => (s === "+" ? "+" : "−")).join("/") || "—"}</Badge>
+      <Badge tone={requirePam ? "green" : "amber"}>{requirePam ? "PAM required" : "PAM optional"}</Badge>
+    </div>
+  );
 }
 
 function SequenceStatsView({ preview }: { preview: SequencePreview }) {
@@ -577,11 +699,11 @@ function SequenceStatsView({ preview }: { preview: SequencePreview }) {
   const colors: Record<string, string> = { A: "#38bdf8", C: "#34d399", G: "#fbbf24", T: "#fb7185" };
   return (
     <>
-      <div className="grid grid-4" style={{ marginBottom: 14 }}>
-        <div className="stat"><div className="stat-label">Length</div><div className="stat-value">{fmtInt(total)} bp</div></div>
+      <div className="grid grid-4" style={{ marginBottom: 16 }}>
+        <div className="stat"><div className="stat-label">Length</div><div className="stat-value">{fmtInt(total)}<span style={{ fontSize: 18, color: "var(--muted)", fontWeight: 600 }}> bp</span></div></div>
         <div className="stat"><div className="stat-label">GC content</div><div className="stat-value teal">{preview.gc_percent}%</div></div>
         <div className="stat"><div className="stat-label">A / T / G / C</div>
-          <div className="stat-value" style={{ fontSize: 15, fontFamily: "var(--mono)" }}>
+          <div className="stat-value" style={{ fontSize: 19, fontFamily: "var(--mono)" }}>
             {acgt.A ?? 0} / {acgt.T ?? 0} / {acgt.G ?? 0} / {acgt.C ?? 0}
           </div>
         </div>
@@ -607,8 +729,27 @@ function SequenceStatsView({ preview }: { preview: SequencePreview }) {
           {" "}— these positions match tolerantly during scanning.
         </Notice>
       )}
-      {preview.notes.map((n, i) => <div key={i} className="field-hint" style={{ marginTop: 6 }}>ℹ {n}</div>)}
-      <div className="seq-preview" style={{ marginTop: 12 }}>{preview.preview}{preview.preview_truncated ? "…" : ""}</div>
+      {preview.notes.map((n, i) => <div key={i} className="field-hint" style={{ marginTop: 8 }}>ℹ {n}</div>)}
+      <div className="seq-preview" style={{ marginTop: 14, padding: "10px 18px 14px" }}>
+        <div className="seq-ruler" aria-hidden="true">
+          {Array.from({ length: Math.ceil(preview.preview.length / 10) }, (_, i) => (
+            <span key={i}>{i * 10}</span>
+          ))}
+        </div>
+        <div className="seq-line">
+          {preview.preview.split("").map((ch, i) => {
+            const up = ch.toUpperCase();
+            const cls = ["A", "C", "G", "T"].includes(up) ? `b b-${up}` : "b b-X";
+            return <span key={i} className={cls}>{ch}</span>;
+          })}
+          {preview.preview_truncated ? <span className="b b-X">…</span> : null}
+        </div>
+      </div>
+      <div className="field-hint" style={{ marginTop: 8 }}>
+        A <span style={{ color: "#38bdf8" }}>●</span> · C <span style={{ color: "#34d399" }}>●</span> ·
+        G <span style={{ color: "#fbbf24" }}>●</span> · T <span style={{ color: "#fb7185" }}>●</span> ·
+        other IUPAC <span style={{ color: "#7d90b5" }}>●</span>
+      </div>
     </>
   );
 }
@@ -625,5 +766,3 @@ function IupacLegend() {
     </div>
   );
 }
-
-

@@ -307,13 +307,29 @@ class ScanStats:
     windows_evaluated: int = 0
     candidates_found: int = 0
     chunks_scanned: int = 0
+    # Per-strand window counts (a window is evaluated once per requested
+    # strand; windows_evaluated == windows_forward + windows_reverse).
+    windows_forward: int = 0
+    windows_reverse: int = 0
+    # Windows whose mismatch count was within the configured tolerance,
+    # keyed by exact mismatch count (pre-dedup, pre-PAM filter).
+    mismatch_histogram: dict[int, int] = field(default_factory=dict)
+    # Near-hit windows (within mismatch tolerance) rejected solely
+    # because their PAM was incompatible while require_pam=True.
+    pam_rejected: int = 0
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, object]:
         return {
             "bases_processed": self.bases_processed,
             "windows_evaluated": self.windows_evaluated,
             "candidates_found": self.candidates_found,
             "chunks_scanned": self.chunks_scanned,
+            "windows_forward": self.windows_forward,
+            "windows_reverse": self.windows_reverse,
+            "mismatch_histogram": {
+                str(k): v for k, v in sorted(self.mismatch_histogram.items())
+            },
+            "pam_rejected": self.pam_rejected,
         }
 
 
@@ -473,6 +489,7 @@ def _iter_chunk_python(
 
     if "+" in strand_set:
         stats.windows_evaluated += nwin
+        stats.windows_forward += nwin
         for i in range(nwin):
             mm = 0
             for k in range(L):
@@ -481,14 +498,20 @@ def _iter_chunk_python(
                     if mm > max_mismatches:
                         break
             if mm <= max_mismatches:
+                stats.mismatch_histogram[mm] = (
+                    stats.mismatch_histogram.get(mm, 0) + 1
+                )
                 c = _eval_hit(chunk, i, "+", guide, seq, patterns, pam_len,
                               max_mismatches, require_pam)
                 if c is not None:
                     stats.candidates_found += 1
                     yield c
+                else:
+                    stats.pam_rejected += 1
 
     if "-" in strand_set:
         stats.windows_evaluated += nwin
+        stats.windows_reverse += nwin
         # Minus-strand count == forward compare vs revcomp(guide).
         for i in range(pam_len, pam_len + nwin):
             mm = 0
@@ -498,11 +521,16 @@ def _iter_chunk_python(
                     if mm > max_mismatches:
                         break
             if mm <= max_mismatches:
+                stats.mismatch_histogram[mm] = (
+                    stats.mismatch_histogram.get(mm, 0) + 1
+                )
                 c = _eval_hit(chunk, i, "-", guide, seq, patterns, pam_len,
                               max_mismatches, require_pam)
                 if c is not None:
                     stats.candidates_found += 1
                     yield c
+                else:
+                    stats.pam_rejected += 1
 
 
 def _iter_chunk_numba(
@@ -541,27 +569,41 @@ def _iter_chunk_numba(
 
     if "+" in strand_set:
         stats.windows_evaluated += nwin
+        stats.windows_forward += nwin
         out, cnt = _run(guide_p_np, 0, nwin - 1)
         if out is not None:
             for j in range(cnt):
                 i = int(out[j, 0])
+                mm = int(out[j, 1])
+                stats.mismatch_histogram[mm] = (
+                    stats.mismatch_histogram.get(mm, 0) + 1
+                )
                 c = _eval_hit(chunk, i, "+", guide, seq, patterns, pam_len,
                               max_mismatches, require_pam)
                 if c is not None:
                     stats.candidates_found += 1
                     yield c
+                else:
+                    stats.pam_rejected += 1
 
     if "-" in strand_set:
         stats.windows_evaluated += nwin
+        stats.windows_reverse += nwin
         out, cnt = _run(guide_m_np, pam_len, pam_len + nwin - 1)
         if out is not None:
             for j in range(cnt):
                 i = int(out[j, 0])
+                mm = int(out[j, 1])
+                stats.mismatch_histogram[mm] = (
+                    stats.mismatch_histogram.get(mm, 0) + 1
+                )
                 c = _eval_hit(chunk, i, "-", guide, seq, patterns, pam_len,
                               max_mismatches, require_pam)
                 if c is not None:
                     stats.candidates_found += 1
                     yield c
+                else:
+                    stats.pam_rejected += 1
 
 
 def scan_chunk(
@@ -675,3 +717,268 @@ def scan_records(
     # Recount after dedup so stats reflect reported candidates.
     stats.candidates_found = len(unique)
     return unique, stats
+
+
+# ---------------------------------------------------------------------------
+# Scan diagnostics — genuine per-window measurements for the results UI.
+# ---------------------------------------------------------------------------
+
+# Upper bound on total sequence length for the per-mismatch histogram
+# (an O(windows x guide_len) vectorised pass). Larger targets still get
+# window counts and PAM-compatible site maps, which are O(1) per window.
+_DIAG_MM_MAX_BASES = 2_000_000
+# Block size (windows) for the vectorised passes — bounds temporary
+# memory to ~tens of MB regardless of target size.
+_DIAG_BLOCK = 4_000_000
+# Cap on reported PAM-compatible site positions per strand per record;
+# counts are always exact, only the position list is truncated.
+_DIAG_MAX_SITES = 5_000
+
+
+def _pam_ok_blocks(seq_codes, nwin: int, base_offset: int,
+                   pattern_codes: list[list[int]], pam_len: int,
+                   compat, block: int = _DIAG_BLOCK):
+    """Yield ``(block_start, ok_mask)`` for PAM-compatible windows.
+
+    ``base_offset`` is the plus-strand coordinate of PAM position 0 for
+    window index 0. A window is compatible when its PAM region matches
+    ANY supplied pattern under the same IUPAC intersection rule used by
+    ``_pam_matches``.
+    """
+    import numpy as np
+
+    for b0 in range(0, nwin, block):
+        b1 = min(nwin, b0 + block)
+        m = b1 - b0
+        ok = np.zeros(m, dtype=bool)
+        for pat in pattern_codes:
+            pok = np.ones(m, dtype=bool)
+            for j, pc in enumerate(pat):
+                pok &= compat[
+                    seq_codes[base_offset + j + b0 : base_offset + j + b1],
+                    pc,
+                ] != 0
+            ok |= pok
+        yield b0, ok
+
+
+def _pam_ok_full(seq_codes, nwin: int, base_offset: int,
+                 pattern_codes: list[list[int]], pam_len: int,
+                 compat):
+    """Full-length bool mask of PAM-compatible windows (bounded use)."""
+    import numpy as np
+
+    ok = np.zeros(nwin, dtype=bool)
+    for b0, block_ok in _pam_ok_blocks(
+        seq_codes, nwin, base_offset, pattern_codes, pam_len, compat
+    ):
+        ok[b0:b0 + block_ok.size] = block_ok
+    return ok
+
+
+def _window_mm_counts(seq_codes, nwin: int, seq_offset: int,
+                      guide_codes, L: int, compat):
+    """Exact per-window mismatch counts vs ``guide_codes`` (IUPAC rule)."""
+    import numpy as np
+
+    mm = np.zeros(nwin, dtype=np.int32)
+    for k in range(L):
+        mm += compat[guide_codes[k],
+                     seq_codes[seq_offset + k: seq_offset + k + nwin]] == 0
+    return mm
+
+
+def scan_diagnostics(
+    records: Iterable[FastaRecord],
+    guide: str,
+    *,
+    pam_patterns: Iterable[str] = DEFAULT_PAM_PATTERNS,
+    strands: Iterable[str] = DEFAULT_STRANDS,
+    max_mismatches: int = 0,
+    require_pam: bool = True,
+) -> dict[str, object]:
+    """Measure real scan coverage for the results view.
+
+    Computes, from the actual sequences and scan configuration:
+
+    * evaluated window counts per strand (same ``n - L - pam_len + 1``
+      rule the aligner uses),
+    * PAM-compatible window counts per strand plus the plus-strand
+      protospacer footprints of up to ``_DIAG_MAX_SITES`` such windows
+      per record (counts are always exact; only the position list is
+      capped),
+    * for targets up to ``_DIAG_MM_MAX_BASES`` total bases, the exact
+      histogram of windows at each permitted mismatch level and the
+      count of near-hit windows whose PAM was incompatible.
+
+    Everything is measured from sequence data — nothing is estimated.
+    Sections exceeding their compute budget are flagged unavailable
+    rather than approximated.
+    """
+    patterns = _normalise_patterns(pam_patterns)
+    strand_set, pam_len = _validate_scan_args(patterns, tuple(strands))
+    L = len(guide)
+    guide_p = [_BASE_CODE[b] for b in guide]
+    guide_m = [_BASE_CODE[b] for b in revcomp(guide)]
+    pat_fwd = [[_BASE_CODE[b] for b in p] for p in patterns]
+    pat_rev = [[_BASE_CODE[b] for b in revcomp(p)] for p in patterns]
+
+    rec_list = list(records)
+    total_bases = sum(len(r.sequence) for r in rec_list)
+    try:
+        import numpy as np  # noqa: F401
+        np_ok = True
+    except Exception:
+        np_ok = False
+    hist_mode = (
+        np_ok
+        and 0 < total_bases <= _DIAG_MM_MAX_BASES
+        and any(
+            max(0, len(r.sequence) - L - pam_len + 1) > 0 for r in rec_list
+        )
+    )
+
+    rec_out: list[dict[str, object]] = []
+    totals = {"windows_forward": 0, "windows_reverse": 0,
+              "pam_compatible_forward": 0, "pam_compatible_reverse": 0}
+    # hist-mode scratch: encoded sequences + PAM masks reused by the
+    # mismatch pass below (only populated when hist_mode is on).
+    hist_scratch: list[dict[str, object]] = []
+
+    for rec in rec_list:
+        seq = rec.sequence
+        n = len(seq)
+        nwin = max(0, n - L - pam_len + 1)
+        pam_sites: list[dict[str, object]] = []
+        entry: dict[str, object] = {
+            "id": rec.record_id,
+            "length": n,
+            "windows_forward": nwin if "+" in strand_set else 0,
+            "windows_reverse": nwin if "-" in strand_set else 0,
+            "pam_compatible_forward": 0,
+            "pam_compatible_reverse": 0,
+            "pam_sites": pam_sites,
+            "pam_sites_truncated": False,
+        }
+        totals["windows_forward"] += int(entry["windows_forward"])
+        totals["windows_reverse"] += int(entry["windows_reverse"])
+
+        masks: dict[str, object] = {}
+        if np_ok and nwin > 0:
+            seq_codes = _encode_np(seq)
+            compat = _get_compat_np()
+            # '+' windows: protospacer start i in [0, nwin); its PAM sits
+            # at plus coords [i+L, i+L+pam_len) and must match the pattern
+            # forward. Window index k == i.
+            # '-' windows: protospacer start i in [pam_len, pam_len+nwin);
+            # with t = i - pam_len in [0, nwin) the plus-strand PAM region
+            # seq[t:t+pam_len] must match revcomp(pattern). Window index
+            # k == t, protospacer start = k + pam_len.
+            for strand, base_off, pats in (
+                ("+", L, pat_fwd),
+                ("-", 0, pat_rev),
+            ):
+                if strand not in strand_set:
+                    continue
+                count = 0
+                sites_here = 0
+                for b0, ok in _pam_ok_blocks(
+                    seq_codes, nwin, base_off, pats, pam_len, compat
+                ):
+                    count += int(ok.sum())
+                    if sites_here < _DIAG_MAX_SITES:
+                        idx = np.nonzero(ok)[0]
+                        room = _DIAG_MAX_SITES - sites_here
+                        if idx.size > room:
+                            idx = idx[:room]
+                        for t in idx:
+                            i = int(t) + (pam_len if strand == "-" else 0)
+                            pam_sites.append({
+                                "start": i, "end": i + L, "strand": strand,
+                            })
+                            sites_here += 1
+                key = ("pam_compatible_forward" if strand == "+"
+                       else "pam_compatible_reverse")
+                entry[key] = count
+                totals[key] += count
+                if hist_mode:
+                    masks[strand] = _pam_ok_full(
+                        seq_codes, nwin, base_off, pats, pam_len, compat
+                    )
+            n_pam_sites = int(entry["pam_compatible_forward"]) + int(
+                entry["pam_compatible_reverse"])
+            entry["pam_sites_truncated"] = n_pam_sites > len(pam_sites)
+            if hist_mode:
+                hist_scratch.append({
+                    "nwin": nwin, "seq_codes": seq_codes, "masks": masks,
+                })
+        rec_out.append(entry)
+
+    # Exact per-mismatch histogram + PAM-incompatible near-hit count.
+    mismatch_hist: dict[str, int] | None = None
+    near_hits: int | None = None
+    near_hits_pam_incompatible: int | None = None
+    if hist_mode:
+        compat = _get_compat_np()
+        hist: dict[int, int] = {}
+        near = 0
+        near_pam_bad = 0
+        for sc in hist_scratch:
+            seq_codes = sc["seq_codes"]
+            nwin = int(sc["nwin"])
+            masks = sc["masks"]
+            for strand, gcodes, seq_off in (
+                ("+", guide_p, 0),
+                ("-", guide_m, pam_len),
+            ):
+                if strand not in strand_set or nwin <= 0:
+                    continue
+                mm = _window_mm_counts(
+                    seq_codes, nwin, seq_off, gcodes, L, compat
+                )
+                within = mm <= max_mismatches
+                near += int(within.sum())
+                pam_ok = masks.get(strand)
+                if pam_ok is not None:
+                    near_pam_bad += int((within & ~pam_ok).sum())
+                for v in range(max_mismatches + 1):
+                    c = int((mm == v).sum())
+                    if c:
+                        hist[v] = hist.get(v, 0) + c
+        mismatch_hist = {str(k): v for k, v in sorted(hist.items())}
+        near_hits = near
+        near_hits_pam_incompatible = near_pam_bad
+
+    return {
+        "available": True,
+        "guide_length": L,
+        "pam_length": pam_len,
+        "pam_patterns": list(patterns),
+        "strands": sorted(strand_set),
+        "max_mismatches": max_mismatches,
+        "require_pam": require_pam,
+        "total_bases": total_bases,
+        "records": rec_out,
+        "windows": {
+            "forward": totals["windows_forward"],
+            "reverse": totals["windows_reverse"],
+            "total": totals["windows_forward"] + totals["windows_reverse"],
+        },
+        "pam_compatible_windows": {
+            "forward": totals["pam_compatible_forward"],
+            "reverse": totals["pam_compatible_reverse"],
+            "total": (totals["pam_compatible_forward"]
+                      + totals["pam_compatible_reverse"]),
+        },
+        "windows_by_mismatches": mismatch_hist,
+        "windows_by_mismatches_available": mismatch_hist is not None,
+        "near_hits_within_tolerance": near_hits,
+        "near_hits_pam_incompatible": near_hits_pam_incompatible,
+        "notes": [
+            "Window counts use the aligner's n - guide - PAM + 1 rule "
+            "per strand; edge bases that cannot hold a full "
+            "protospacer+PAM footprint are not evaluated.",
+            "PAM-compatible windows use the same IUPAC intersection "
+            "rule as candidate matching.",
+        ],
+    }

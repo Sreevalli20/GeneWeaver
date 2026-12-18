@@ -55,7 +55,7 @@ export function Btn({
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "violet" | "ghost" | "danger" | "";
-  size?: "sm" | "";
+  size?: "sm" | "lg" | "";
   block?: boolean;
 }) {
   const cls = [
@@ -65,6 +65,7 @@ export function Btn({
     variant === "ghost" ? "btn-ghost" : "",
     variant === "danger" ? "btn-danger" : "",
     size === "sm" ? "btn-sm" : "",
+    size === "lg" ? "btn-lg" : "",
     block ? "btn-block" : "",
   ].filter(Boolean).join(" ");
   return <button className={cls} {...props}>{children}</button>;

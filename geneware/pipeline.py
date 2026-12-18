@@ -28,6 +28,7 @@ from .aligner import (
     AlignError,
     Candidate,
     ScanStats,
+    scan_diagnostics,
     scan_records,
     validate_guide,
 )
@@ -261,6 +262,20 @@ def run_analysis(
     extra["memory_peak_bytes"] = mem_peak
     extra["preprocess_seconds"] = preprocess_seconds
     extra["total_seconds"] = preprocess_seconds + elapsed
+
+    # Genuine per-window scan diagnostics for the results view —
+    # measured from the sequences, independent of which backend ran.
+    try:
+        extra["scan_diagnostics"] = scan_diagnostics(
+            records, guide,
+            pam_patterns=pams, strands=strand_tuple,
+            max_mismatches=max_mismatches, require_pam=require_pam,
+        )
+    except Exception as exc:  # diagnostics must never fail the scan
+        extra["scan_diagnostics"] = {
+            "available": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
     cands.sort(key=lambda c: (c.chromosome, c.start, c.end, c.strand))
     scored = score_candidates(cands)

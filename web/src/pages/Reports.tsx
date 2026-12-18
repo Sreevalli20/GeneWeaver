@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, FileCode2, FileJson2, FileSpreadsheet, FileText } from "lucide-react";
+import { ChevronDown, Download, Eye, FileCode2, FileJson2, FileSpreadsheet, FileText } from "lucide-react";
 import { SavedAnalysisItem, api, fmtDate } from "../api";
 import { Badge, Btn, Card, EmptyState, Notice, Spinner } from "../components/ui";
 
@@ -39,6 +39,7 @@ export default function Reports() {
   const [selected, setSelected] = useState<string>(""); // "" = current session
   const [hasLive, setHasLive] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     api.analyses()
@@ -123,6 +124,33 @@ export default function Reports() {
             </div>
           </Card>
         ))}
+      </div>
+
+      <div style={{ marginTop: 22 }}>
+        <button className="tab" onClick={() => setPreviewOpen((v) => !v)}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <ChevronDown size={16} style={{ transform: previewOpen ? "rotate(180deg)" : "none", transition: "transform .2s" }} />
+            <Eye size={16} /> HTML report preview
+          </span>
+        </button>
+        {previewOpen && canDownload && (
+          <div className="fade-in" style={{ marginTop: 12 }}>
+            <iframe
+              title="HTML report preview"
+              src={reportUrl("html")}
+              sandbox=""
+              style={{
+                width: "100%", height: 620, border: "1px solid var(--border)",
+                borderRadius: 14, background: "#fff",
+              }}
+            />
+          </div>
+        )}
+        {previewOpen && !canDownload && (
+          <div style={{ marginTop: 12 }}>
+            <Notice kind="warn">No analysis available to preview — pick a saved analysis above.</Notice>
+          </div>
+        )}
       </div>
 
       <div style={{ marginTop: 18 }}>

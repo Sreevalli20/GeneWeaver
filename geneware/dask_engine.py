@@ -108,6 +108,11 @@ def _merge_stats(a: ScanStats, b: ScanStats) -> ScanStats:
     a.windows_evaluated += b.windows_evaluated
     a.candidates_found += b.candidates_found
     a.chunks_scanned += b.chunks_scanned
+    a.windows_forward += b.windows_forward
+    a.windows_reverse += b.windows_reverse
+    a.pam_rejected += b.pam_rejected
+    for k, v in b.mismatch_histogram.items():
+        a.mismatch_histogram[k] = a.mismatch_histogram.get(k, 0) + v
     return a
 
 

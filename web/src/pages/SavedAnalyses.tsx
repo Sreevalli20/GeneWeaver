@@ -88,7 +88,7 @@ export default function SavedAnalyses() {
   const sortBtn = (key: SortKey, label: string) => (
     <button
       className="tab"
-      style={{ padding: "2px 6px", fontSize: 11 }}
+      style={{ padding: "4px 8px", fontSize: 12.5 }}
       onClick={() => {
         if (sortKey === key) setSortDir((d) => (d === 1 ? -1 : 1));
         else { setSortKey(key); setSortDir(key === "finished" ? -1 : 1); }
@@ -116,8 +116,8 @@ export default function SavedAnalyses() {
         actions={
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <div style={{ position: "relative" }}>
-              <Search size={13} style={{ position: "absolute", left: 10, top: 10, color: "var(--muted)" }} />
-              <input className="input" style={{ paddingLeft: 30, width: 230 }}
+              <Search size={15} style={{ position: "absolute", left: 12, top: 13, color: "var(--muted)" }} />
+              <input className="input" style={{ paddingLeft: 38, width: "min(300px, 62vw)" }}
                 placeholder="Search target, guide, id…" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
             {selected.size === 2 && (

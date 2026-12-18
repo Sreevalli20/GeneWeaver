@@ -12,6 +12,7 @@ the launcher stops with a clear message instead of silently attaching
 to a stale process; pass ``--port <N>`` to use another port.
 """
 
+import os
 import socket
 import sys
 
@@ -45,7 +46,7 @@ def _launch_server(port: int) -> int:
         return 1
     url = f"http://localhost:{port}"
     print(f"Starting GeneWeaver at {url} …", flush=True)
-    uvicorn.run("geneware.server:app", host="127.0.0.1", port=port)
+    uvicorn.run("geneware.server:app", host="0.0.0.0", port=port)
     return 0
 
 
@@ -57,7 +58,7 @@ def main() -> int:
     if argv and argv[0] in _CLI_COMMANDS:
         from .cli import main as cli_main
         return cli_main(argv)
-    port = _DEFAULT_PORT
+    port = int(os.environ.get("PORT", str(_DEFAULT_PORT)))
     if "--port" in argv:
         idx = argv.index("--port")
         try:
